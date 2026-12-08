@@ -1,7 +1,6 @@
 // src/visuals/visualSync.ts
 // Helpers to bridge AnalyserNode data into visualizers (WebGPU + WebGL2 + Canvas2D).
 
-import type { WaveformUniforms } from './waveformContract';
 import { packWaveformUniforms } from './waveformContract';
 import { BandMapper, DEFAULT_SPECTRUM_RATE } from './spectrumBands';
 import type { ShaderGUIUniforms } from './webgpuVisualizer';
@@ -66,7 +65,7 @@ export function downsampleAudioData(
  * WebGL2 sets individual uniforms but shares the same source object.
  */
 export function buildShaderGUIUniformPayload(
-  u: ShaderGUIUniforms | WaveformUniforms,
+  u: ShaderGUIUniforms,
   debugMode = 0,
 ): Float32Array {
   return packWaveformUniforms(u, debugMode);

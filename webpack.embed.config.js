@@ -38,7 +38,7 @@ const shared = (argv) => ({
   performance: { hints: false },
 });
 
-module.exports = (env = {}, argv = {}) => [
+module.exports = (_env = {}, argv = {}) => [
   {
     ...shared(argv),
     name: 'standalone',

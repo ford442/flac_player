@@ -100,7 +100,7 @@ describe('legacy storage migration', () => {
         const tx = open.result.transaction('playlists', 'readwrite');
         rows.forEach((row) => tx.objectStore('playlists').put(row));
         tx.oncomplete = () => { open.result.close(); resolve(); };
-        tx.onerror = () => reject(tx.error);
+        tx.onerror = () => reject(tx.error ?? new Error('transaction failed'));
       };
     });
   }

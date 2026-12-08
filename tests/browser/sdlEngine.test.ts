@@ -73,7 +73,7 @@ describe('sdl engine (worklet on the shared graph)', () => {
     await sdl.loadFromArrayBuffer(await (await fetch(toneUrl)).arrayBuffer(), 'tone-5s.flac');
     sdl.setPlaybackRate(1.25, true);
     expect(sdl.getCapabilities().pitchHold).toBe(true);
-    sdl.play();
+    void sdl.play();
     await waitFor(() => mgr.getPitchHold().by === 'dsp-chain', 8000, 'dsp-chain holding pitch');
     // Past the engage fade and the 150 ms stretch latency.
     await waitFor(() => sdl.getState().currentTime > 1.2, 8000, 'clock past 1.2 s');
@@ -110,7 +110,7 @@ describe('sdl engine (worklet on the shared graph)', () => {
       splitter.connect(a, c);
       return a;
     });
-    backend.play();
+    void backend.play();
 
     const buf = new Float32Array(256);
     const levels = await waitFor(() => {
@@ -127,7 +127,7 @@ describe('sdl engine (worklet on the shared graph)', () => {
 
   it('plays on from the same position through a graph recreate', async () => {
     const { backend, manager } = await loadLevels();
-    backend.play();
+    void backend.play();
     await waitFor(() => backend.getState().currentTime > 0.5, 8000, 'clock past 0.5 s');
     const before = engineNode(backend);
     const t0 = backend.getState().currentTime;
@@ -157,12 +157,12 @@ describe('sdl engine (worklet on the shared graph)', () => {
     let ended = 0;
     backend.setOnEndedCallback(() => { ended += 1; });
     backend.seek(3.7);
-    backend.play();
+    void backend.play();
     await waitFor(() => ended > 0, 4000, 'ended');
     expect(backend.getState().isPlaying).toBe(false);
     expect(backend.getState().currentTime).toBeCloseTo(4, 2);
 
-    backend.play();
+    void backend.play();
     expect(backend.getState().currentTime).toBeLessThan(0.1);
     await waitFor(() => backend.getState().currentTime > 0.2, 4000, 'restart from 0');
     expect(ended).toBe(1);

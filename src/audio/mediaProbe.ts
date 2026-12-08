@@ -101,6 +101,8 @@ class SharedTask<T> {
       signal?.addEventListener('abort', onAbort, { once: true });
       this.promise.then(
         (value) => { signal?.removeEventListener('abort', onAbort); leave(); resolve(value); },
+        // The shared probe's own rejection reason passes through untouched.
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
         (err: unknown) => { signal?.removeEventListener('abort', onAbort); leave(); reject(err); },
       );
     });

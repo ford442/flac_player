@@ -17,8 +17,9 @@ export const PlayerQueuePanel: React.FC<{ isOpen: boolean; onClose: () => void }
       queue={queue} currentIndex={currentIndex} loadingTrackId={loadingTrackId} prebufferingNext={prebufferingNext}
       isOpen={isOpen} onClose={onClose}
       onTrackClick={actions.playQueueIndex} onRemoveTrack={actions.removeFromQueue} onClearQueue={actions.clearQueue}
-      onShuffle={actions.toggleShuffle} onSmartMix={actions.smartMix} onShareQueue={actions.shareQueue}
-      onListenTogether={actions.listenTogether} onDownloadQueue={actions.downloadQueue}
+      onShuffle={actions.toggleShuffle} onSmartMix={() => void actions.smartMix()} onShareQueue={() => void actions.shareQueue()}
+      onListenTogether={actions.listenTogether ? () => void actions.listenTogether?.() : undefined}
+      onDownloadQueue={actions.downloadQueue ? () => void actions.downloadQueue?.() : undefined}
       onReorderQueue={actions.reorderQueue}
       shuffle={shuffle} repeatMode={repeatMode} onToggleRepeat={actions.cycleRepeat}
     />

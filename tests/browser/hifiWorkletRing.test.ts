@@ -168,7 +168,7 @@ describe('worklet hi-fi transport', () => {
       backend.seek(25); // back-to-back: the first restart is aborted mid-flight
       expect(backend.getState().isPlaying).toBe(false);
       tap.clear();
-      backend.play();
+      void backend.play();
       expect(await waitForFrameNear(tap.frames, 25 * RATE)).toBe(25 * RATE);
       await waitFor(() => backend.getState().currentTime > 25.2);
       expect(await clockSkew(backend, tap.frames)).toBeLessThan(UI_TOLERANCE_S);
@@ -307,7 +307,7 @@ describe('worklet hi-fi playback rate', () => {
       backend.setPlaybackRate(0.5);
       backend.seek(10);
       tap.clear();
-      backend.play();
+      void backend.play();
       // Varispeed restarts on the exact target sample.
       expect(await waitForFrameNear(tap.frames, 10 * RATE)).toBe(10 * RATE);
       await waitFor(() => backend.getState().currentTime > 10.1);

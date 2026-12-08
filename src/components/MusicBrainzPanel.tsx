@@ -90,7 +90,7 @@ export const MusicBrainzPanel: React.FC<MusicBrainzPanelProps> = ({ track, onApp
       onClick={e => e.stopPropagation()}
       onDoubleClick={e => e.stopPropagation()}
     >
-      <form onSubmit={search} className="flex flex-wrap gap-1">
+      <form onSubmit={(e) => void search(e)} className="flex flex-wrap gap-1">
         <input
           value={query}
           onChange={e => setQuery(e.target.value)}
@@ -147,7 +147,7 @@ export const MusicBrainzPanel: React.FC<MusicBrainzPanelProps> = ({ track, onApp
           <div className="flex gap-2">
             <button
               type="button"
-              onClick={apply}
+              onClick={() => void apply()}
               disabled={status === 'saving' || selected.size === 0}
               className="px-3 py-1 bg-purple-600 text-white rounded hover:bg-purple-700 disabled:opacity-50"
             >

@@ -318,7 +318,7 @@ export const ShaderGUI: React.FC<ShaderGUIProps> = ({
       await initVisualizer(canvasRef.current, audioAnalyser, isCancelled);
     };
 
-    init();
+    init().catch((err: unknown) => console.error('[ShaderGUI] visualizer init failed', err));
 
     return () => {
       cancelled = true;

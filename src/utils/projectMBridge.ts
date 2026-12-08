@@ -69,8 +69,9 @@ export function sendProjectMPCM(float32Array: Float32Array, channels = 1, sample
   const msg = { type: 'pcm', buffer: float32Array, channels, sampleRate };
 
   try {
-    if (window.opener) {
-      window.opener.postMessage(msg, '*');
+    const opener = window.opener as Window | null;
+    if (opener) {
+      opener.postMessage(msg, '*');
     } else if (window.parent && window.parent !== window) {
       window.parent.postMessage(msg, '*');
     }
@@ -114,8 +115,9 @@ export function startProjectMBridge(analyser: AnalyserNode): () => void {
     feedInAppProjectMPCM(slice, 1);
     if (!inAppHost) {
       try {
-        if (window.opener) {
-          window.opener.postMessage({ type: 'pcm', buffer: slice, channels: 1 }, '*');
+        const opener = window.opener as Window | null;
+        if (opener) {
+          opener.postMessage({ type: 'pcm', buffer: slice, channels: 1 }, '*');
         } else if (window.parent && window.parent !== window) {
           window.parent.postMessage({ type: 'pcm', buffer: slice, channels: 1 }, '*');
         }

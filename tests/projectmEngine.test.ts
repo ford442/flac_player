@@ -10,6 +10,7 @@ import {
   presetUrl,
   readPresetFromSearch,
 } from '../src/projectm/presetLibrary';
+import { requestUrl } from './helpers/requestUrl';
 
 /** Fake host module: records calls, accepts presets unless their text says BROKEN. */
 function fakeModule() {
@@ -50,7 +51,7 @@ const PACK = { name: 'pack', bases: ['https://cdn.example/pack/'], presets: ['A/
 function makeEngine(overrides: { initialPreset?: string | null; manifestFails?: boolean } = {}) {
   const { mod, calls } = fakeModule();
   const loadModule = vi.fn(async () => mod);
-  const fetchImpl = vi.fn(async (input: RequestInfo | URL) => new Response(`milk:${String(input)}`));
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL) => new Response(`milk:${requestUrl(input)}`));
   const engine = new ProjectMEngine({
     loadModule,
     loadManifest: async () => {
@@ -263,7 +264,7 @@ describe('presetLibrary', () => {
   it('fetcher falls back to the mirrors on HTTP or network errors', async () => {
     const seen: string[] = [];
     const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
+      const url = requestUrl(input);
       seen.push(url);
       if (url.startsWith('https://cdn/')) return new Response('', { status: 403 });
       if (url.startsWith('https://down/')) throw new TypeError('Failed to fetch');

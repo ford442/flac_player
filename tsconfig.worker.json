@@ -11,6 +11,7 @@
   },
   "include": [
     "src/workers/**/*",
+    "src/audio/flacDecoderProtocol.ts",
     "src/catalog/folderScanCore.ts",
     "src/catalog/scanWorkerProtocol.ts",
     "src/storage/folderWalk.ts",

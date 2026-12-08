@@ -32,7 +32,7 @@ FLAC Player is a high-fidelity audio player web application with a **React/TypeS
 | Deployment | Static hosting, Netlify, Vercel, Python bundle-upload script (`scripts/deploy.py`) |
 
 **Configuration Files:**
-- Frontend: `package.json` (npm scripts & dependencies), `tsconfig.json`, `webpack.config.js`, `.eslintrc.json`
+- Frontend: `package.json` (npm scripts & dependencies), `tsconfig.json`, `webpack.config.js`, `eslint.config.mjs`
 - Backend (optional local dev server, see `server/README.md`): `server/requirements.txt`, `server/app.py` (single-file FastAPI app); env in `.env` / `.env.example`
 - Deployment: `netlify.toml`, `vercel.json`, `scripts/deploy.py`
 - There is **no** `pyproject.toml`, `setup.py`, `Cargo.toml`, or similar.
@@ -116,7 +116,7 @@ flac_player/
 ├── tsconfig.base.json          # Shared compiler options (strict mode enabled)
 ├── tsconfig.{app,worker,sw,worklet,test,node}.json  # One project per runtime (lib/types differ)
 ├── webpack.config.js           # Webpack build configuration
-├── .eslintrc.json              # ESLint rules
+├── eslint.config.mjs           # ESLint flat config (typescript-eslint type-aware rules)
 ├── netlify.toml                # Netlify deployment config
 ├── vercel.json                 # Vercel deployment config
 ├── .env.example                # Environment variable documentation

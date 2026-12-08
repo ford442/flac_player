@@ -106,7 +106,7 @@ describe('hi-fi stream seek', () => {
 
       backend.seek(20);
       backend.seek(25); // back-to-back: the first restart is aborted mid-flight
-      backend.play();
+      void backend.play();
       await waitFor(() => backend.getState().currentTime > 25.2);
       const recent = sdlRecentIndices(backend, 512).filter((n) => n >= 0);
       const audible = recent.at(-1)! / RATE;
@@ -125,7 +125,7 @@ describe('hi-fi stream seek', () => {
       backend.seek(20); // underrun: ring empty, first restart still fetching
       expect(backend.getState().isPlaying).toBe(false);
       tap.clear();
-      backend.play();
+      void backend.play();
       const first = await waitFor(() => { const f = firstFrameNear(tap.frames, 20 * RATE); return f === null ? false : { f }; }).then((r) => r.f);
       expect(first).toBe(20 * RATE);
     });

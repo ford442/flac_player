@@ -52,7 +52,9 @@ export const walkInWorker: FolderWalker = async (source, known, callbacks, signa
         case 'done':
           writes.then(
             () => finish(() => resolve({ seen: msg.seen, changed: msg.changed })),
-            (err) => finish(() => reject(err)),
+            // The write's own rejection reason passes through untouched.
+            // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+            (err: unknown) => finish(() => reject(err)),
           );
           break;
         case 'error':

@@ -5,6 +5,17 @@ export function abortError(message = 'Aborted'): DOMException {
   return new DOMException(message, 'AbortError');
 }
 
+/** Normalize anything thrown or rejected into an `Error` (strings and plain values keep their text). */
+export function toError(reason: unknown): Error {
+  if (reason instanceof Error) return reason;
+  if (typeof reason === 'string') return new Error(reason);
+  try {
+    return new Error(JSON.stringify(reason) ?? 'Unknown error');
+  } catch {
+    return new Error('Unknown error');
+  }
+}
+
 export function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError';
 }
@@ -29,6 +40,8 @@ export function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined):
     signal.addEventListener('abort', onAbort, { once: true });
     work.then(
       (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      // The caller's own rejection reason passes through untouched (identity matters for AbortError checks).
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
       (err: unknown) => { signal.removeEventListener('abort', onAbort); reject(err); },
     );
   });

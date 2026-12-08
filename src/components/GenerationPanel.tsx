@@ -235,7 +235,7 @@ export const GenerationPanel: React.FC<GenerationPanelProps> = ({
         {job && <div role="status" className="p-3 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-200 text-sm flex justify-between">
           <span>{statusLabel || job.status}</span><span>{job.progress !== undefined ? `${Math.round(job.progress)}%` : `Job ${job.job_id}`}</span>
         </div>}
-        <button type="button" onClick={handleSubmit} disabled={!!validationError || isSubmitting}
+        <button type="button" onClick={() => void handleSubmit()} disabled={!!validationError || isSubmitting}
           className="w-full px-4 py-3 rounded-lg bg-purple-600 text-white font-semibold hover:bg-purple-400 disabled:opacity-40 disabled:cursor-not-allowed">
           {isSubmitting ? 'Generating…' : 'Generate track'}
         </button>

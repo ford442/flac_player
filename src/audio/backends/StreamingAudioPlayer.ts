@@ -458,7 +458,7 @@ export class StreamingAudioPlayer extends BaseAudioBackend {
     nextGain.gain.setValueAtTime(1, now);
 
     const playPromise = this.nextAudioElement!.play();
-    if (playPromise) playPromise.catch(() => { /* autoplay policy */ });
+    playPromise?.catch(() => { /* autoplay policy */ });
 
     const duration = this.effectiveDuration(this.audioElement);
     const remainingMs = Math.max(0, (duration - this.audioElement.currentTime) * 1000);
@@ -478,7 +478,7 @@ export class StreamingAudioPlayer extends BaseAudioBackend {
     }
 
     const playPromise = this.nextAudioElement!.play();
-    if (playPromise) playPromise.catch(() => { /* autoplay policy */ });
+    playPromise?.catch(() => { /* autoplay policy */ });
 
     const startTime = ctx.currentTime;
     const endTime = startTime + fade;

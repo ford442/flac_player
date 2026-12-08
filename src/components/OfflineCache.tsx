@@ -131,7 +131,7 @@ export const OfflineBadge: React.FC<OfflineBadgeProps> = ({ track, onDownload, o
     return (
       <button
         type="button"
-        onClick={handleEvict}
+        onClick={(e) => void handleEvict(e)}
         onDoubleClick={e => e.stopPropagation()}
         data-testid="offline-badge-cached"
         className="inline-flex items-center gap-1 text-xs text-green-400 hover:text-red-400 transition-colors"
@@ -146,7 +146,7 @@ export const OfflineBadge: React.FC<OfflineBadgeProps> = ({ track, onDownload, o
   return (
     <button
       type="button"
-      onClick={handleDownload}
+      onClick={(e) => void handleDownload(e)}
       onDoubleClick={e => e.stopPropagation()}
       data-testid="offline-badge-download"
       className="inline-flex items-center gap-1 text-xs text-gray-400 hover:text-blue-300 transition-colors"
