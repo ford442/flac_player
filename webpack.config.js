@@ -232,11 +232,6 @@ module.exports = (env = {}, argv = {}) => {
             name: 'sdl3-player',
             chunks: 'async',
           },
-          projectm: {
-            test: /[\\/]projectm[\\/]ProjectMEngine\.ts$/,
-            name: 'projectm-engine',
-            chunks: 'async',
-          },
         },
       },
     },
