@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { getPersistedMetadata, persistMetadata } from '../storage/metadataCache';
+import { probeTrackMetadata, resetMediaProbeCache } from '../audio/mediaProbe';
 import {
   loadLocalTrackMetadata,
-  loadRemoteTrackMetadata,
   type TrackMetadata,
 } from '../utils/trackMetadata';
 
@@ -10,6 +10,8 @@ export interface TrackMetadataSource {
   /** Stable per-track key (library id or URL). */
   cacheKey: string;
   url?: string;
+  /** File size in bytes from the catalog row: saves the size request on a host that hides `Content-Range`. */
+  size?: number;
   /** Local file for this track; ignored unless `url` is a blob: URL (see `ownsFile`). */
   file?: File;
 }
@@ -47,7 +49,8 @@ async function loadUncached(source: TrackMetadataSource): Promise<TrackMetadata 
   const persisted = await getPersistedMetadata(cacheKey);
   if (persisted) return persisted;
 
-  const fresh = await loadRemoteTrackMetadata(url);
+  // The same ranged head read the player's probe made (and ReplayGain reads), not a second one.
+  const fresh = await probeTrackMetadata({ url, size: source.size });
   if (fresh) void persistMetadata(cacheKey, fresh);
   return fresh;
 }
@@ -83,6 +86,7 @@ export function getTrackMetadata(source: TrackMetadataSource): Promise<TrackMeta
 export function resetTrackMetadataMemory(): void {
   memoryCache.clear();
   inflight.clear();
+  resetMediaProbeCache();
 }
 
 export interface UseTrackMetadataResult {
@@ -96,6 +100,7 @@ export interface UseTrackMetadataResult {
 export function useTrackMetadata(source: TrackMetadataSource | null): UseTrackMetadataResult {
   const cacheKey = source?.cacheKey;
   const url = source?.url;
+  const size = source?.size;
   const file = source?.file;
 
   const [state, setState] = useState<{ key?: string; metadata: TrackMetadata | null; artworkUrl: string | null }>({
@@ -111,7 +116,7 @@ export function useTrackMetadata(source: TrackMetadataSource | null): UseTrackMe
     let cancelled = false;
     let objectUrl: string | null = null;
 
-    void getTrackMetadata({ cacheKey, url, file }).then((metadata) => {
+    void getTrackMetadata({ cacheKey, url, size, file }).then((metadata) => {
       if (cancelled) return;
       if (metadata?.picture) {
         objectUrl = URL.createObjectURL(
@@ -125,7 +130,7 @@ export function useTrackMetadata(source: TrackMetadataSource | null): UseTrackMe
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [cacheKey, url, file]);
+  }, [cacheKey, url, size, file]);
 
   // Results that belong to a previous track must not flash under the new one.
   const current = state.key === cacheKey;

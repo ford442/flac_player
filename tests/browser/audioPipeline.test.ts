@@ -145,12 +145,13 @@ describe('real browser audio pipeline', () => {
     });
   });
 
-  it('routes the streaming facade buffered Worklet path into the shared analyser', async () => {
+  it('routes the streaming facade hi-fi path (any FLAC size) into the shared analyser', async () => {
     await withBackend('streaming', async (backend, manager) => {
       expect(backend.loadFromURL).toBeTypeOf('function');
       await backend.loadFromURL!(fixtureUrl, { expectedDuration: FIXTURE_DURATION_SECONDS });
 
-      expect(backend.getPlaybackPath?.()?.strategy).toBe('buffered');
+      // Streaming mode plays FLAC of any size while it downloads; there is no whole-file decode.
+      expect(backend.getPlaybackPath?.()?.strategy).toBe('hifi-stream');
       expect(backend.getState().duration).toBeCloseTo(FIXTURE_DURATION_SECONDS, 2);
       await manager.resume();
       await backend.play();

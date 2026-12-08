@@ -10,6 +10,7 @@
 import { parseBlob, parseBuffer, selectCover } from 'music-metadata';
 import type { IAudioMetadata } from 'music-metadata';
 import { fetchRangeBytes } from './rangeFetch';
+import { parseReplayGainFromCommon, type ReplayGainTags } from './replayGain';
 
 export interface TrackTags {
   title?: string;
@@ -42,6 +43,8 @@ export interface TrackMetadata {
   tags: TrackTags;
   specs: TrackSpecs;
   picture?: TrackPicture;
+  /** ReplayGain tags found in the file; not persisted (the engine reads them from the live parse). */
+  replayGain?: ReplayGainTags;
 }
 
 /** Random-access byte source; `end` is exclusive and a short result means EOF. */
@@ -66,7 +69,9 @@ const FLAC_MAX_BLOCKS = 128;
 function toTrackMetadata(meta: IAudioMetadata): TrackMetadata {
   const { common, format } = meta;
   const cover = selectCover(common.picture);
+  const gain = parseReplayGainFromCommon(common);
   return {
+    replayGain: gain.trackDb !== undefined || gain.albumDb !== undefined ? gain : undefined,
     tags: {
       title: common.title,
       artist: common.artist,
@@ -249,12 +254,23 @@ export async function loadTrackMetadataFromSource(
   return loadHeaderWindow(src, path);
 }
 
-/** Load tags + specs for a remote URL via Range reads (see module doc). */
+/** The first bytes of the file when the caller already read them (`probeMedia`'s head). */
+export interface HeadStart {
+  bytes: Uint8Array;
+  total: number | null;
+}
+
+/**
+ * Load tags + specs for a remote URL via Range reads (see module doc). `head` is
+ * the file's first bytes when a probe already fetched them: the first window then
+ * costs no request.
+ */
 export async function loadRemoteTrackMetadata(
   url: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  head?: HeadStart
 ): Promise<TrackMetadata | null> {
-  let total: number | null = null;
+  let total: number | null = head?.total ?? null;
   const fetchRange = async (start: number, end: number) => {
     const res = await fetchRangeBytes(url, start, end, signal);
     if (res.total !== null) total = res.total;
@@ -268,7 +284,11 @@ export async function loadRemoteTrackMetadata(
     path = undefined;
   }
 
-  const first = await fetchRange(0, FIRST_READ_BYTES);
+  const first = head && head.bytes.byteLength >= FIRST_READ_BYTES
+    ? head.bytes.subarray(0, FIRST_READ_BYTES)
+    : head && head.total !== null && head.bytes.byteLength >= head.total
+      ? head.bytes // the whole (small) file
+      : await fetchRange(0, FIRST_READ_BYTES);
   const src = createWindowedSource(fetchRange, { start: 0, bytes: first });
   try {
     return await loadTrackMetadataFromSource(src, () => total, path);

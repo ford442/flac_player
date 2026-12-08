@@ -19,15 +19,18 @@ export interface ReplayGainApplicationOptions {
   settings: ReplayGainSettings;
 }
 
-/** Merge fetched ReplayGain tags into a track when API metadata is missing. */
-export async function enrichTrackReplayGain(track: PlaylistTrack): Promise<PlaylistTrack> {
+/**
+ * Merge fetched ReplayGain tags into a track when API metadata is missing. The tags come from
+ * the shared probe (one ranged head read per file); callers apply them when they arrive.
+ */
+export async function enrichTrackReplayGain(track: PlaylistTrack, signal?: AbortSignal): Promise<PlaylistTrack> {
   if (track.replaygain_track_db !== undefined || track.replaygain_album_db !== undefined) {
     return track;
   }
   // Local tracks carry their tags from the drop or the folder scan; nothing to fetch.
   if (!track.url || track.url.startsWith('blob:') || track.url.startsWith(LOCAL_URL_SCHEME)) return track;
 
-  const tags = await fetchReplayGainFromUrl(track.url);
+  const tags = await fetchReplayGainFromUrl(track.url, signal, track.size);
   if (!tags) return track;
   return { ...track, ...replayGainTagsToTrackFields(tags) };
 }

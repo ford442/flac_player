@@ -39,6 +39,7 @@ export const PlayerFallbackTransportBar: React.FC = () => {
                 duration: currentTrack.duration || duration,
                 coverUrl: currentTrack.cover_url,
                 cacheKey: currentTrack.id || currentTrack.url,
+                size: currentTrack.size,
                 generationModel: currentTrack.generation_model,
                 version: currentTrack.version,
                 prompt: currentTrack.prompt,

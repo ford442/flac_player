@@ -218,7 +218,7 @@ Copy `.env.example` to `.env` for local development.
 advance, load tokens, the clock — and builds one of four backends via `createAudioBackend()` (lazy dynamic
 imports), once per output mode. It writes the zustand store (`player/playerStore.ts`); components read it
 through selectors (`player/selectors.ts`) and call `useActions()`. `Player.tsx` does not choose the backend:
-1. **Streaming** (`audio/backends/StreamingAudioPlayer.ts`) - Default. HTMLAudioElement + HTTP range requests; crossfade support
+1. **Streaming** (`audio/backends/StreamingAudioPlayer.ts`) - Default. FLAC of any size plays while it downloads (one streaming GET → hi-fi decoder → worklet ring, teed into the offline cache); other formats use HTMLAudioElement + HTTP range requests (crossfade support). Loads are abortable and share one `probeMedia` head read per file
 2. **Web Audio** (`audio/backends/WebAudioPlayer.ts`) - Full fetch + decode; buffered `BufferSourceNode`
 3. **AudioWorklet** (`audio/backends/WorkletAudioPlayer.ts`) - Low-latency worklet; SAB play ring (hi-fi), varispeed playback rate, `setPCMCallback` for projectM PCM tap
 4. **WASM engine** (`audio/backends/Sdl3AudioPlayer.ts`, mode `sdl`) - C++ PCM engine in shared WASM memory, played by `sdl-engine` AudioWorklet into the shared graph

@@ -4,7 +4,8 @@ import { AudioContextManager, isAudioContextSinkSupported, sharedAudioContextMan
 import { ensureContextForBuffer } from '../ensureContextForSource';
 import { resampleInterleaved } from '../resampler';
 import { getOrFetchTrack } from '../../storage/trackCache';
-import type { AudioBackendCapabilities, AudioPlaybackState, DecodedPcmView } from '../../types/audio';
+import { throwIfAborted, isAbortError } from '../../utils/abort';
+import type { AudioBackendCapabilities, AudioPlaybackState, BackendLoadOptions, DecodedPcmView } from '../../types/audio';
 import {
   DEFAULT_CROSSFADE_MS,
   DEFAULT_GAPLESS_MODE,
@@ -91,15 +92,16 @@ export class WebAudioPlayer extends BaseAudioBackend {
 
   preloadNext(options: PreloadNextOptions | string): void {
     if (!isGaplessActive(this.gaplessSettings)) return;
-    const { url, blob } = typeof options === 'string' ? { url: options, blob: undefined } : options;
+    const { url, blob, signal } = typeof options === 'string' ? { url: options, blob: undefined, signal: undefined } : options;
     this.preloadAbort?.abort();
     const controller = new AbortController();
     this.preloadAbort = controller;
+    signal?.addEventListener('abort', () => controller.abort(), { once: true });
     this.setPrebuffering(true);
 
     void (async () => {
       try {
-        const arrayBuffer = blob ? await blob.arrayBuffer() : await (await getOrFetchTrack(url)).arrayBuffer();
+        const arrayBuffer = blob ? await blob.arrayBuffer() : await (await getOrFetchTrack(url, controller.signal)).arrayBuffer();
         if (controller.signal.aborted) return;
         const { context } = this.requireGraph();
         const { decoderResult, audioBuffer: nativeBuffer } = await decodeAudioWithBuffer(
@@ -146,13 +148,16 @@ export class WebAudioPlayer extends BaseAudioBackend {
     }
   }
 
-  async loadAudio(arrayBuffer: ArrayBuffer, filename?: string): Promise<void> {
+  async loadAudio(arrayBuffer: ArrayBuffer, filename?: string, options: BackendLoadOptions = {}): Promise<void> {
+    const { signal } = options;
+    throwIfAborted(signal);
     this.notifyStateChange();
 
     try {
       this.stop();
       this.clearPreload();
       await ensureContextForBuffer(this.contextManager, arrayBuffer);
+      throwIfAborted(signal);
       const { context } = this.requireGraph();
 
       const { decoderResult, audioBuffer: nativeBuffer } = await decodeAudioWithBuffer(
@@ -160,11 +165,13 @@ export class WebAudioPlayer extends BaseAudioBackend {
         context,
         filename
       );
+      throwIfAborted(signal);
 
       await this.contextManager.ensureForTrack({
         sampleRate: decoderResult.sampleRate,
         channels: decoderResult.channels,
       });
+      throwIfAborted(signal);
       const { context: live } = this.requireGraph();
 
       this.audioBuffer = nativeBuffer && live === context && nativeBuffer.sampleRate === live.sampleRate
@@ -174,13 +181,13 @@ export class WebAudioPlayer extends BaseAudioBackend {
       this.pausedAt = 0;
       this.notifyStateChange();
     } catch (error) {
-      console.error('Error loading audio:', error);
+      if (!isAbortError(error)) console.error('Error loading audio:', error);
       throw error;
     }
   }
 
-  loadFromArrayBuffer(arrayBuffer: ArrayBuffer, filename?: string): Promise<void> {
-    return this.loadAudio(arrayBuffer, filename);
+  loadFromArrayBuffer(arrayBuffer: ArrayBuffer, filename?: string, options?: BackendLoadOptions): Promise<void> {
+    return this.loadAudio(arrayBuffer, filename, options);
   }
 
   private _scheduleNextIfNeeded(): void {

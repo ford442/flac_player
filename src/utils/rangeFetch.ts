@@ -3,6 +3,8 @@
  * Reuses progress callback shape compatible with trackCache offline downloads.
  */
 
+import { abortError, throwIfAborted } from './abort';
+
 export interface RemoteAudioProbe {
   url: string;
   contentLength: number | null;
@@ -89,8 +91,19 @@ export async function fetchByteRange(
 
 export interface RangeBytes {
   bytes: Uint8Array;
-  /** Full resource size from `Content-Range` (null when absent or not CORS-exposed). */
+  /**
+   * Full resource size: `Content-Range` when the host exposes it, a 200's `Content-Length`,
+   * or, for a head read that came back shorter than asked, that short `Content-Length`.
+   * Null when none of those is readable.
+   */
   total: number | null;
+  /**
+   * The reply was `206`, so the host honours Range. Unlike `Accept-Ranges` and
+   * `Content-Range`, the status is readable cross-origin without
+   * `Access-Control-Expose-Headers`.
+   */
+  ranged: boolean;
+  contentType: string | null;
 }
 
 /**
@@ -112,21 +125,34 @@ export async function fetchRangeBytes(
     signal,
   });
 
-  if (response.status === 416) return { bytes: new Uint8Array(0), total: null };
+  if (response.status === 416) {
+    const unsatisfied = /\/(\d+)\s*$/.exec(response.headers.get('content-range') || '');
+    return {
+      bytes: new Uint8Array(0),
+      total: unsatisfied ? parseInt(unsatisfied[1]!, 10) : null,
+      ranged: true,
+      contentType: response.headers.get('content-type'),
+    };
+  }
   if (response.status !== 206 && response.status !== 200) {
     throw new Error(`Range fetch failed: ${response.status} ${response.statusText}`);
   }
 
+  const contentType = response.headers.get('content-type');
+  const contentLength = parseContentLength(response.headers.get('content-length'));
   const rangeTotal = /\/(\d+)\s*$/.exec(response.headers.get('content-range') || '');
   const wholeBody = response.status === 200;
-  const total = rangeTotal
-    ? parseInt(rangeTotal[1]!, 10)
-    : wholeBody ? parseContentLength(response.headers.get('content-length')) : null;
+  const ranged = response.status === 206;
+  let total: number | null;
+  if (rangeTotal) total = parseInt(rangeTotal[1]!, 10);
+  else if (wholeBody) total = contentLength;
+  // A 206 from byte 0 that is shorter than asked ended at EOF: its length is the file's.
+  else total = start === 0 && contentLength !== null && contentLength < end ? contentLength : null;
 
   const reader = response.body?.getReader();
   if (!reader) {
     const all = new Uint8Array(await response.arrayBuffer());
-    return { bytes: wholeBody ? all.subarray(start, end) : all, total };
+    return { bytes: wholeBody ? all.subarray(start, end) : all, total, ranged, contentType };
   }
 
   const wanted = wholeBody ? end : end - start;
@@ -148,7 +174,8 @@ export async function fetchRangeBytes(
     joined.set(chunk.subarray(0, take), offset);
     offset += take;
   }
-  return { bytes: wholeBody ? joined.subarray(Math.min(start, joined.byteLength)) : joined, total };
+  const bytes = wholeBody ? joined.subarray(Math.min(start, joined.byteLength)) : joined;
+  return { bytes, total, ranged, contentType };
 }
 
 /**
@@ -255,7 +282,12 @@ export interface RangeByteReader {
 
 /**
  * Confirm Range support when HEAD did not advertise it (some servers/CDNs omit
- * Accept-Ranges on HEAD): a 1-byte Range GET answered with 206 + Content-Range.
+ * Accept-Ranges on HEAD, and a cross-origin page cannot read it without
+ * `Access-Control-Expose-Headers`): a 1-byte Range GET.
+ *
+ * A `206` is enough. The total comes from `Content-Range` when the host exposes it;
+ * otherwise the HEAD's `Content-Length` (which is not CORS-hidden) stands in. A 206
+ * with no size from either is not usable for seeking.
  */
 export async function confirmRangeSupport(probe: RemoteAudioProbe, signal?: AbortSignal): Promise<RemoteAudioProbe> {
   if (probe.acceptsRanges && probe.contentLength !== null) return probe;
@@ -269,8 +301,9 @@ export async function confirmRangeSupport(probe: RemoteAudioProbe, signal?: Abor
     });
     const match = /\/(\d+)\s*$/.exec(response.headers.get('content-range') || '');
     void response.body?.cancel();
-    if (response.status === 206 && match) {
-      return { ...probe, acceptsRanges: true, contentLength: parseInt(match[1]!, 10) };
+    if (response.status === 206) {
+      const total = match ? parseInt(match[1]!, 10) : probe.contentLength;
+      if (total !== null) return { ...probe, acceptsRanges: true, contentLength: total };
     }
   } catch (err) {
     if (signal?.aborted) throw err;
@@ -319,5 +352,148 @@ export async function* streamFromReader(
     loaded += bytes.byteLength;
     emitProgress(loaded, total, options.onProgress);
     yield bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  }
+}
+
+/** Reads that fall inside `head` (the file's first bytes, already fetched) are served from memory. */
+export function withHead(reader: RangeByteReader, head: Uint8Array): RangeByteReader {
+  return {
+    size: reader.size,
+    seekable: reader.seekable,
+    read(start, end, signal) {
+      if (start >= 0 && end <= head.length) return Promise.resolve(head.subarray(start, end));
+      return reader.read(start, end, signal);
+    },
+  };
+}
+
+/**
+ * Reader over just the first bytes of a file. Enough to parse a header on a host
+ * with no Range support; reads past the head come back short, as at EOF.
+ */
+export function createHeadReader(head: Uint8Array, size: number | null): RangeByteReader {
+  return {
+    size,
+    seekable: false,
+    async read(start, end) {
+      return head.subarray(Math.min(start, head.length), Math.min(end, head.length));
+    },
+  };
+}
+
+export interface StreamBodyOptions {
+  /** First byte to read (default 0). Past 0 needs `ranged`. */
+  start?: number;
+  /** Full size when known: a stream that ends short of it is resumed instead of treated as EOF. */
+  size?: number | null;
+  /** The host honours Range: required for `start > 0` and for resuming after a dropped connection. */
+  ranged?: boolean;
+  signal?: AbortSignal;
+  /** Consecutive reconnects tolerated without progress (default 3). */
+  maxResumes?: number;
+  /** Called with the response of every connection, e.g. to read its headers. */
+  onResponse?: (response: Response) => void;
+}
+
+const RESUME_BACKOFF_MS = 250;
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(abortError()); return; }
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    const onAbort = () => { clearTimeout(timer); reject(abortError()); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * One streaming GET from `start` to EOF, yielded as the body arrives. Consumers
+ * that read slowly (a full PCM ring) simply stop pulling, which holds the
+ * connection back through TCP — nothing buffers the file.
+ *
+ * With `ranged` and a known `size`, a connection that drops (a server's idle
+ * `send_timeout` while playback is paused, a flaky network) or ends short is
+ * resumed from the next unread byte with `Range: bytes=N-`, so the consumer never
+ * sees the gap. Closing the generator (`break`, `return()`) cancels the request.
+ */
+export async function* streamBody(
+  url: string,
+  options: StreamBodyOptions = {}
+): AsyncGenerator<Uint8Array, void, undefined> {
+  const { signal, onResponse } = options;
+  const size = options.size ?? null;
+  const ranged = options.ranged ?? false;
+  const maxResumes = options.maxResumes ?? 3;
+  let pos = options.start ?? 0;
+  if (pos > 0 && !ranged) throw new Error('streamBody: a start offset needs Range support');
+  let failures = 0;
+
+  for (;;) {
+    throwIfAborted(signal);
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
+        headers: pos > 0 ? { Range: `bytes=${pos}-` } : undefined,
+        signal,
+      });
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      if (ranged && size !== null && failures < maxResumes) {
+        failures++;
+        await sleep(RESUME_BACKOFF_MS * failures, signal);
+        continue;
+      }
+      throw err;
+    }
+    if (response.status === 416 && size !== null && pos >= size) return;
+    if (response.status !== 200 && response.status !== 206) {
+      void response.body?.cancel();
+      throw new Error(`HTTP ${response.status} ${response.statusText}`.trim());
+    }
+    onResponse?.(response);
+
+    // A 200 to a ranged request means the host ignored Range: drop the bytes before `pos`.
+    let skip = pos > 0 && response.status === 200 ? pos : 0;
+    const reader = response.body?.getReader();
+    if (!reader) {
+      const all = new Uint8Array(await response.arrayBuffer());
+      if (all.length > skip) yield skip > 0 ? all.subarray(skip) : all;
+      return;
+    }
+
+    let broke: unknown = null;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        let chunk = value;
+        if (skip > 0) {
+          if (chunk.byteLength <= skip) { skip -= chunk.byteLength; continue; }
+          chunk = chunk.subarray(skip);
+          skip = 0;
+        }
+        failures = 0;
+        pos += chunk.byteLength;
+        yield chunk;
+      }
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      broke = err;
+    } finally {
+      // Also runs when the consumer stops early: cancelling drops the connection.
+      void reader.cancel().catch(() => {});
+    }
+
+    const truncated = size !== null && pos < size;
+    if (!broke && !truncated) return;
+    if (!ranged || size === null || failures >= maxResumes) {
+      if (broke) throw broke;
+      throw new Error(`Download ended at ${pos} of ${size} bytes`);
+    }
+    failures++;
+    await sleep(RESUME_BACKOFF_MS * failures, signal);
   }
 }

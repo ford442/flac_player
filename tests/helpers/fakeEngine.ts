@@ -20,23 +20,32 @@ function deferred(): Deferred {
 
 /**
  * Backend double for engine tests. Loads resolve at once unless `holdLoads` is
- * set; then each `loadFromURL` waits for `releaseLoad(url)`.
+ * set; then each `loadFromURL` waits for `releaseLoad(url)`. With `abortable`, a held
+ * load also ends (rejecting with an AbortError) as soon as its `signal` aborts, as the
+ * real backends do.
  */
 export class FakeBackend {
   static created: FakeBackend[] = [];
   state: AudioPlaybackState = { isPlaying: false, currentTime: 0, duration: 0, isLoading: false };
   loadedUrl: string | null = null;
   holdLoads = false;
+  abortable = false;
   readonly pending = new Map<string, Deferred>();
   private onState?: (state: AudioPlaybackState) => void;
   private onEnded?: (event?: TrackTransitionEvent) => void;
 
   initialize = vi.fn(async () => {});
   destroy = vi.fn();
-  loadFromURL = vi.fn(async (url: string) => {
+  loadFromURL = vi.fn(async (url: string, options?: { signal?: AbortSignal }) => {
     if (this.holdLoads) {
       const d = deferred();
       this.pending.set(url, d);
+      const { signal } = options ?? {};
+      if (this.abortable && signal) {
+        const abort = () => d.reject(new DOMException('Aborted', 'AbortError'));
+        if (signal.aborted) abort();
+        else signal.addEventListener('abort', abort, { once: true });
+      }
       await d.promise;
     }
     this.loadedUrl = url;

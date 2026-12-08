@@ -1,25 +1,26 @@
 // Streaming audio player — hi-fi WASM FLAC streaming (primary) with native <audio> fallback.
 //
-// Hi-Fi path:  HTTP Range → StreamingDecoder → AudioWorklet ring buffer → Analyser
-// Native path: <audio> element (WAV/MP3 or when WASM/worklet unavailable)
+// Hi-Fi path:  one streaming GET → StreamingDecoder → AudioWorklet ring buffer → Analyser
+//              (every FLAC, whatever its size: playback starts while the file downloads, and
+//               the same download is teed into the offline cache; seeks re-request by Range)
+// Native path: <audio> element (WAV/MP3/… ; also every format in a listening room)
 //
 // Gapless / crossfade is implemented on the native <audio> path (dual elements).
 // Listening rooms force the native path (setNativeOnly) and read its SyncClock.
 
 import { AudioContextManager, isAudioContextSinkSupported, sharedAudioContextManager } from '../AudioContextManager';
-import { ensureContextForUrl } from '../ensureContextForSource';
+import { ensureContextForUrl, hasReadableHeader } from '../ensureContextForSource';
 import { WorkletAudioPlayer } from './worklet/WorkletAudioPlayer';
 import { isFlacBlob } from '../hifiStreamPipeline';
-import { probeRemoteAudio } from '../../utils/rangeFetch';
-import { probeRemoteAudioDuration } from '../../utils/audioHeader';
+import { probeMedia } from '../mediaProbe';
+import { throwIfAborted } from '../../utils/abort';
 import {
   describePlaybackPath,
   isFlacUrl,
-  selectDecodeStrategy,
   type PlaybackPathInfo,
 } from '../../utils/playbackPath';
 import { isTrackCached, getOrFetchTrack } from '../../storage/trackCache';
-import type { AudioBackendCapabilities, AudioPlaybackState, BlobLoadOptions, DecodedPcmView, SyncClock } from '../../types/audio';
+import type { AudioBackendCapabilities, AudioPlaybackState, BlobLoadOptions, DecodedPcmView, SyncClock, UrlLoadOptions } from '../../types/audio';
 import {
   DEFAULT_GAPLESS_MODE,
   DEFAULT_CROSSFADE_MS,
@@ -34,6 +35,7 @@ import { BaseAudioBackend } from './BaseAudioBackend';
 /** Lead time (seconds) to start the next native element before the measured end. */
 const GAPLESS_SCHEDULE_LEAD_S = 0.05;
 
+/** `buffered` = a local non-FLAC file, decoded whole by the worklet (#284). Remote tracks are `native` or `hifi`. */
 type ActivePath = 'native' | 'hifi' | 'buffered';
 
 function normalizePreloadOptions(options: PreloadNextOptions | string): PreloadNextOptions {
@@ -73,6 +75,7 @@ export class StreamingAudioPlayer extends BaseAudioBackend {
   private currentTrackDuration: number | null = null;
   private prebufferingNext = false;
   private headerProbeAbort: AbortController | null = null;
+  private preloadAbort: AbortController | null = null;
   private nativeOnly = false;
   /** Rejects the in-flight native load when a newer load or a path switch supersedes it. */
   private abortNativeLoad: (() => void) | null = null;
@@ -195,47 +198,28 @@ export class StreamingAudioPlayer extends BaseAudioBackend {
     return isFinite(el.duration) ? el.duration : 0;
   }
 
-  async loadFromURL(
-    url: string,
-    options: { expectedDuration?: number } = {}
-  ): Promise<void> {
+  async loadFromURL(url: string, options: UrlLoadOptions = {}): Promise<void> {
+    const { signal, size } = options;
+    throwIfAborted(signal);
     await this.initialize();
-    await ensureContextForUrl(this.contextManager, url);
+    // FLAC probes its header here (the probe the hi-fi session reuses); other formats cost no request.
+    await ensureContextForUrl(this.contextManager, url, signal, size);
+    throwIfAborted(signal);
     this._cancelTransition();
     this.currentTrackDuration = options.expectedDuration && options.expectedDuration > 0
       ? options.expectedDuration
       : null;
 
-    if (isGaplessActive(this.gaplessSettings)) {
-      void this._refineDurationFromHeader(url);
-    }
-
-    if (this.nativeOnly) {
+    // FLAC always goes through the hi-fi stream (any size); everything else, and every
+    // format in a listening room, plays through <audio>.
+    if (this.nativeOnly || !isFlacUrl(url)) {
+      if (isGaplessActive(this.gaplessSettings)) void this._refineDurationFromHeader(url, size, signal);
       this.switchPath('native');
-      return this._loadNative(url);
-    }
-
-    let probe;
-    try {
-      probe = await probeRemoteAudio(url);
-    } catch {
-      probe = { url, contentLength: null, acceptsRanges: false, contentType: null };
-    }
-
-    const strategy = selectDecodeStrategy(probe.contentLength, { outputMode: 'streaming', url });
-
-    if (strategy === 'native-stream') {
-      this.switchPath('native');
-      return this._loadNative(url);
-    }
-
-    if (strategy === 'buffered') {
-      this.switchPath('buffered');
-      return this._loadBuffered(url, options.expectedDuration);
+      return this._loadNative(url, signal);
     }
 
     this.switchPath('hifi');
-    return this._loadHifi(url, options.expectedDuration);
+    return this._loadHifi(url, options);
   }
 
   /**
@@ -273,46 +257,48 @@ export class StreamingAudioPlayer extends BaseAudioBackend {
     }
   }
 
-  private async _refineDurationFromHeader(url: string): Promise<void> {
+  /** Exact duration of a native-path FLAC/WAV from the shared probe (gapless needs it). */
+  private async _refineDurationFromHeader(url: string, size?: number, loadSignal?: AbortSignal): Promise<void> {
     this.headerProbeAbort?.abort();
+    if (!hasReadableHeader(url)) return;
     const controller = new AbortController();
     this.headerProbeAbort = controller;
-    const parsed = await probeRemoteAudioDuration(url, controller.signal);
-    if (controller.signal.aborted) return;
-    if (parsed && parsed.durationSeconds > 0) {
-      this.currentTrackDuration = parsed.durationSeconds;
-      this.notifyStateChange();
+    loadSignal?.addEventListener('abort', () => controller.abort(), { once: true });
+    try {
+      const probe = await probeMedia({ url, size }, controller.signal);
+      if (controller.signal.aborted) return;
+      if (probe.duration !== null && probe.duration > 0) {
+        this.currentTrackDuration = probe.duration;
+        this.notifyStateChange();
+      }
+    } catch {
+      /* the header only refines the catalog's duration */
     }
   }
 
-  private async _loadHifi(url: string, expectedDuration?: number): Promise<void> {
-    const cached = await isTrackCached(url);
+  private async _loadHifi(url: string, options: UrlLoadOptions): Promise<void> {
+    const { signal, size, expectedDuration } = options;
+    // A cached file streams from the Cache API; otherwise this one download both
+    // plays and fills the cache (no second request for the same bytes).
     let cachedResponse: Response | undefined;
-    if (cached) {
-      const response = await getOrFetchTrack(url);
-      cachedResponse = response;
+    if (await isTrackCached(url)) {
+      throwIfAborted(signal);
+      cachedResponse = await getOrFetchTrack(url, signal);
     }
+    throwIfAborted(signal);
 
     await this.workletPlayer!.loadFromURLStreaming(url, {
       expectedDuration,
       cachedResponse,
+      cache: !cachedResponse,
+      size,
+      signal,
     });
     this.workletPlayer?.setGaplessSettings(this.gaplessSettings);
     this.notifyStateChange();
   }
 
-  private async _loadBuffered(url: string, expectedDuration?: number): Promise<void> {
-    const response = await getOrFetchTrack(url);
-    const buffer = await response.arrayBuffer();
-    await this.workletPlayer!.loadFromArrayBuffer(buffer);
-    this.workletPlayer?.setGaplessSettings(this.gaplessSettings);
-    if (expectedDuration && expectedDuration > 0) {
-      // Duration is set by decoder; metadata from library is informational only
-    }
-    this.notifyStateChange();
-  }
-
-  private async _loadNative(url: string): Promise<void> {
+  private async _loadNative(url: string, signal?: AbortSignal): Promise<void> {
     const { gain } = this.attachNativeGraph();
     if (!this.sourceNode) {
       this.sourceNode = this.audioContext!.createMediaElementSource(this.audioElement);
@@ -328,28 +314,37 @@ export class StreamingAudioPlayer extends BaseAudioBackend {
       const onCanPlay = () => { cleanup(); resolve(); };
       const onError = () => { cleanup(); reject(new Error(`Failed to load audio: ${url}`)); };
       const abort = () => { cleanup(); reject(new DOMException(`Load superseded: ${url}`, 'AbortError')); };
+      // The engine's signal: drop the media request too, not only the promise.
+      const onSignal = () => {
+        if (el === this.audioElement) releaseElement(el);
+        abort();
+      };
       const cleanup = () => {
         el.removeEventListener('canplay', onCanPlay);
         el.removeEventListener('error', onError);
+        signal?.removeEventListener('abort', onSignal);
         if (this.abortNativeLoad === abort) this.abortNativeLoad = null;
       };
+      if (signal?.aborted) { onSignal(); return; }
       el.addEventListener('canplay', onCanPlay);
       el.addEventListener('error', onError);
+      signal?.addEventListener('abort', onSignal, { once: true });
       this.abortNativeLoad = abort;
     });
   }
 
   preloadNext(options: PreloadNextOptions | string): void {
-    const { url, duration, blob } = normalizePreloadOptions(options);
+    const { url, duration, blob, size, signal } = normalizePreloadOptions(options);
     if (this.activePath === 'native') {
       // `<audio>` never plays local files; the worklet path loads them when they start.
-      if (!blob) this._preloadNativeNext(url, duration);
+      if (!blob) this._preloadNativeNext(url, duration, size, signal);
       return;
     }
-    this.workletPlayer?.preloadNext({ url, duration, blob });
+    // A successor that plays through the hi-fi stream tees its download into the offline cache too.
+    this.workletPlayer?.preloadNext({ url, duration, blob, size, signal, cache: true });
   }
 
-  private _preloadNativeNext(url: string, duration?: number): void {
+  private _preloadNativeNext(url: string, duration?: number, size?: number, signal?: AbortSignal): void {
     this.nextTrackUrl = url;
     this.nextTrackDuration = duration && duration > 0 ? duration : null;
     this.setPrebuffering(true);
@@ -362,18 +357,26 @@ export class StreamingAudioPlayer extends BaseAudioBackend {
       this.nextAudioElement.load();
     }
 
-    void probeRemoteAudioDuration(url).then((parsed) => {
+    this.preloadAbort?.abort();
+    const controller = new AbortController();
+    this.preloadAbort = controller;
+    signal?.addEventListener('abort', () => controller.abort(), { once: true });
+    if (!hasReadableHeader(url)) {
+      this.setPrebuffering(false);
+      return;
+    }
+    probeMedia({ url, size }, controller.signal).then((probe) => {
       if (this.nextTrackUrl !== url) return;
-      if (parsed && parsed.durationSeconds > 0) {
-        this.nextTrackDuration = parsed.durationSeconds;
-      }
+      if (probe.duration !== null && probe.duration > 0) this.nextTrackDuration = probe.duration;
       this.setPrebuffering(false);
     }).catch(() => {
-      if (this.nextTrackUrl === url) this.setPrebuffering(false);
+      if (this.nextTrackUrl === url && !controller.signal.aborted) this.setPrebuffering(false);
     });
   }
 
   clearPreload(): void {
+    this.preloadAbort?.abort();
+    this.preloadAbort = null;
     this.nextTrackUrl = null;
     this.nextTrackDuration = null;
     this.setPrebuffering(false);
@@ -707,6 +710,7 @@ export class StreamingAudioPlayer extends BaseAudioBackend {
     this.destroyed = true;
     this.unsubscribeGraph();
     this.headerProbeAbort?.abort();
+    this.preloadAbort?.abort();
     this._cancelTransition();
     this.abortNativeLoad?.();
     releaseElement(this.audioElement);

@@ -75,12 +75,29 @@ export interface SyncClock {
   getSyncRate(): number;
 }
 
+/**
+ * Options of every load. `signal` covers the loading phase: aborting it stops the
+ * requests and rejects the load with an `AbortError`. A stream that is already playing
+ * is ended by `stop()` or the next load, not by the signal.
+ */
+export interface BackendLoadOptions {
+  signal?: AbortSignal;
+}
+
+/** Options of the URL loads. */
+export interface UrlLoadOptions extends BackendLoadOptions {
+  /** Library metadata duration (seconds); the file header refines it where it can. */
+  expectedDuration?: number;
+  /** Size in bytes from the catalog row: saves the size request on hosts that hide `Content-Range`. */
+  size?: number;
+}
+
 /** Stable contract shared by every selectable audio implementation. */
 export interface AudioBackend {
   initialize(): Promise<void>;
   destroy(): void;
-  loadFromArrayBuffer(buffer: ArrayBuffer, filename?: string): Promise<void>;
-  loadFromURL?(url: string, options?: { expectedDuration?: number }): Promise<void>;
+  loadFromArrayBuffer(buffer: ArrayBuffer, filename?: string, options?: BackendLoadOptions): Promise<void>;
+  loadFromURL?(url: string, options?: UrlLoadOptions): Promise<void>;
   play(): void | Promise<void>;
   pause(): void;
   stop(): void;
@@ -126,9 +143,10 @@ export interface ConfigurableAudioBackend extends AudioBackend {
   setNativeOnly?(enabled: boolean): void;
   loadFromURLStreaming?(
     url: string,
-    options?: {
-      expectedDuration?: number;
+    options?: UrlLoadOptions & {
       cachedResponse?: Response;
+      /** Tee the download into the offline cache while it plays (remote files only). */
+      cache?: boolean;
       onProgress?: (loaded: number, total: number | null) => void;
     }
   ): Promise<void>;
@@ -140,7 +158,7 @@ export interface ConfigurableAudioBackend extends AudioBackend {
   loadFromBlob?(blob: Blob, options: BlobLoadOptions): Promise<void>;
 }
 
-export interface BlobLoadOptions {
+export interface BlobLoadOptions extends BackendLoadOptions {
   /** The track's `url`: identity for gapless preload; never fetched. */
   key: string;
   /** File name, for format detection and decode errors. */

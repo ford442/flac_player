@@ -282,7 +282,7 @@ describe('PlaybackEngine', () => {
 
       const b = backend() as FakeBackend & { loadFromBlob: ReturnType<typeof vi.fn> };
       expect(resolveLocalFile).toHaveBeenCalledWith(expect.objectContaining({ id: t.id }));
-      expect(b.loadFromBlob).toHaveBeenCalledWith(file, { key: t.url, name: '01.flac', expectedDuration: 100 });
+      expect(b.loadFromBlob).toHaveBeenCalledWith(file, { key: t.url, name: '01.flac', expectedDuration: 100, signal: expect.any(AbortSignal) });
       expect(b.loadFromURL).not.toHaveBeenCalled();
       expect(b.loadFromArrayBuffer).not.toHaveBeenCalled();
       expect(fetchTrackBytes).not.toHaveBeenCalled();
@@ -421,3 +421,201 @@ describe('transport state machine', () => {
 });
 
 vi.setConfig({ testTimeout: 5000 });
+
+// Loading must be cancellable and must never wait on anything but the audio itself.
+describe('PlaybackEngine load cancellation', () => {
+  let detach: (() => void) | null = null;
+  afterEach(() => { detach?.(); detach = null; });
+
+  function setup(...args: Parameters<typeof makeEngine>) {
+    const env = makeEngine(...args);
+    detach = env.detach;
+    return env;
+  }
+
+  const signalOfCall = (b: FakeBackend, call: number): AbortSignal =>
+    (b.loadFromURL.mock.calls[call]![1] as { signal: AbortSignal }).signal;
+
+  it('hands the backend a signal, the catalog size and the duration', async () => {
+    const { engine, backend, flush } = setup();
+    await flush();
+    await engine.load(track('a', { size: 4_000_000 }));
+    expect(backend().loadFromURL).toHaveBeenCalledWith('https://storage.test/a.flac', {
+      expectedDuration: 100,
+      size: 4_000_000,
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it('aborts the superseded load, so the next track starts without waiting for its download', async () => {
+    const { engine, backend, flush } = setup();
+    await flush();
+    const b = backend();
+    b.holdLoads = true;
+    b.abortable = true;
+
+    const loadA = engine.load(track('a'));
+    await flush();
+    expect(signalOfCall(b, 0).aborted).toBe(false);
+
+    const loadB = engine.load(track('b'));
+    await flush();
+    // A's backend call was cancelled, B's began at once: nobody released A.
+    expect(signalOfCall(b, 0).aborted).toBe(true);
+    expect(b.loadFromURL.mock.calls.map((c) => c[0])).toEqual(['https://storage.test/a.flac', 'https://storage.test/b.flac']);
+    expect(signalOfCall(b, 1).aborted).toBe(false);
+
+    b.releaseLoad('https://storage.test/b.flac');
+    expect(await loadA).toBe(false);
+    expect(await loadB).toBe(true);
+    expect(b.loadedUrl).toBe('https://storage.test/b.flac');
+  });
+
+  it('stop() aborts a load in flight and leaves the player stopped', async () => {
+    const { engine, store, backend, flush } = setup();
+    await flush();
+    const b = backend();
+    b.holdLoads = true;
+    b.abortable = true;
+
+    const loading = engine.load(track('a'));
+    await flush();
+    engine.stop();
+    expect(signalOfCall(b, 0).aborted).toBe(true);
+    expect(await loading).toBe(false);
+    expect(store.getState().transport.status).not.toBe('error');
+    expect(store.getState().transport.status).not.toBe('playing');
+  });
+
+  it('is not an error when the backend rejects a cancelled load with an AbortError', async () => {
+    const { engine, store, backend, flush } = setup();
+    await flush();
+    const b = backend();
+    b.holdLoads = true;
+    b.abortable = true;
+    const toasts = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const loadA = engine.load(track('a'));
+    await flush();
+    void engine.load(track('b'));
+    await flush();
+    expect(await loadA).toBe(false);
+    expect(toasts).not.toHaveBeenCalled();
+    expect(store.getState().transport.currentTrack?.id).toBe('b');
+    toasts.mockRestore();
+  });
+
+  it('tries the next candidate URL only for real failures, not for a cancelled load', async () => {
+    const { engine, backend, flush } = setup({ candidateUrls: (url) => [url, `${url}?mirror`] });
+    await flush();
+    const b = backend();
+    b.holdLoads = true;
+    b.abortable = true;
+
+    const loadA = engine.load(track('a'));
+    await flush();
+    void engine.load(track('b'));
+    await flush();
+    expect(await loadA).toBe(false);
+    expect(b.loadFromURL.mock.calls.map((c) => c[0])).not.toContain('https://storage.test/a.flac?mirror');
+  });
+});
+
+describe('PlaybackEngine ReplayGain never blocks a load', () => {
+  let detach: (() => void) | null = null;
+  afterEach(() => { detach?.(); detach = null; });
+
+  function setup(...args: Parameters<typeof makeEngine>) {
+    const env = makeEngine(...args);
+    detach = env.detach;
+    return env;
+  }
+
+  const gain = (db: number) => ({ replaygain_track_db: db, replaygain_track_peak: 0.5 });
+
+  it('reads no tags while ReplayGain is off', async () => {
+    const enrich = vi.fn(async (t: PlaylistTrack) => ({ ...t, ...gain(-6) }));
+    const { engine, flush } = setup({ enrichReplayGain: enrich });
+    await flush();
+    await engine.load(track('a'));
+    await flush();
+    expect(enrich).not.toHaveBeenCalled();
+  });
+
+  it('plays while the tag read is still pending, and applies the gain when it arrives', async () => {
+    let resolveTags!: (t: PlaylistTrack) => void;
+    const enrich = vi.fn(() => new Promise<PlaylistTrack>((resolve) => { resolveTags = resolve; }));
+    const { engine, store, backend, flush } = setup({ enrichReplayGain: enrich });
+    await flush();
+    engine.setAudioSettings({ replayGain: { mode: 'track', limiterEnabled: false } });
+
+    // The tag read never settles; the load must still finish and start playing.
+    expect(await engine.load(track('a'))).toBe(true);
+    expect(store.getState().transport.status).toBe('playing');
+    expect(enrich).toHaveBeenCalledTimes(1);
+    const b = backend();
+    const unityCalls = b.setReplayGainLinear.mock.calls.length;
+    expect(b.setReplayGainLinear.mock.calls.at(-1)?.[0]).toBeCloseTo(1, 5);
+
+    resolveTags({ ...track('a'), ...gain(-6) });
+    await flush();
+    expect(b.setReplayGainLinear.mock.calls.length).toBeGreaterThan(unityCalls);
+    expect(b.setReplayGainLinear.mock.calls.at(-1)?.[0]).toBeLessThan(1);
+    expect(store.getState().transport.currentTrack?.replaygain_track_db).toBe(-6);
+  });
+
+  it('drops tags that arrive after the track was replaced', async () => {
+    const pending = new Map<string, (t: PlaylistTrack) => void>();
+    const enrich = vi.fn((t: PlaylistTrack) => new Promise<PlaylistTrack>((resolve) => { pending.set(t.id, resolve); }));
+    const { engine, store, flush } = setup({ enrichReplayGain: enrich });
+    await flush();
+    engine.setAudioSettings({ replayGain: { mode: 'track', limiterEnabled: false } });
+
+    await engine.load(track('a'));
+    await engine.load(track('b'));
+    pending.get('a')!({ ...track('a'), ...gain(-9) });
+    await flush();
+    expect(store.getState().transport.currentTrack?.id).toBe('b');
+    expect(store.getState().transport.currentTrack?.replaygain_track_db).toBeUndefined();
+  });
+
+  it('does not read tags the catalog already has', async () => {
+    const enrich = vi.fn(async (t: PlaylistTrack) => t);
+    const { engine, flush } = setup({ enrichReplayGain: enrich });
+    await flush();
+    engine.setAudioSettings({ replayGain: { mode: 'track', limiterEnabled: false } });
+    await engine.load(track('a', gain(-4)));
+    await flush();
+    expect(enrich).not.toHaveBeenCalled();
+  });
+
+  it('reads the tags when ReplayGain is switched on mid-track', async () => {
+    const enrich = vi.fn(async (t: PlaylistTrack) => ({ ...t, ...gain(-3) }));
+    const { engine, store, flush } = setup({ enrichReplayGain: enrich });
+    await flush();
+    await engine.load(track('a'));
+    expect(enrich).not.toHaveBeenCalled();
+    engine.setAudioSettings({ replayGain: { mode: 'track', limiterEnabled: false } });
+    await flush();
+    expect(enrich).toHaveBeenCalledTimes(1);
+    expect(store.getState().transport.currentTrack?.replaygain_track_db).toBe(-3);
+  });
+});
+
+describe('PlaybackEngine size lookups', () => {
+  let detach: (() => void) | null = null;
+  afterEach(() => { detach?.(); detach = null; });
+
+  it('skips the size request in buffered modes when the catalog row has a size', async () => {
+    const probeContentLength = vi.fn(async () => 1000);
+    const env = makeEngine({ probeContentLength });
+    detach = env.detach;
+    await env.flush();
+    env.engine.setOutputMode('worklet');
+    await env.flush();
+    await env.engine.load(track('a', { size: 2_000_000 }));
+    expect(probeContentLength).not.toHaveBeenCalled();
+    await env.engine.load(track('b'));
+    expect(probeContentLength).toHaveBeenCalledTimes(1);
+  });
+});

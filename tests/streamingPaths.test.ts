@@ -26,11 +26,13 @@ class FakeWorklet {
 }
 
 vi.mock('../src/audio/backends/worklet/WorkletAudioPlayer', () => ({ WorkletAudioPlayer: FakeWorklet }));
-vi.mock('../src/audio/ensureContextForSource', () => ({ ensureContextForUrl: async () => {} }));
-vi.mock('../src/utils/rangeFetch', () => ({
-  probeRemoteAudio: async (url: string) => ({ url, contentLength: 1000, acceptsRanges: true, contentType: null }),
+vi.mock('../src/audio/ensureContextForSource', () => ({
+  ensureContextForUrl: async () => {},
+  hasReadableHeader: () => false,
 }));
-vi.mock('../src/utils/audioHeader', () => ({ probeRemoteAudioDuration: async () => null }));
+vi.mock('../src/audio/mediaProbe', () => ({
+  probeMedia: async (source: { url: string }) => ({ url: source.url, size: 1000, duration: null }),
+}));
 vi.mock('../src/storage/trackCache', () => ({
   isTrackCached: async () => false,
   getOrFetchTrack: async () => ({ arrayBuffer: async () => new ArrayBuffer(8) }),

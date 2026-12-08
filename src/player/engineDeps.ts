@@ -8,7 +8,7 @@ import { fetchTrackBytes } from '../api/trackBytes';
 import { enrichTrackReplayGain } from '../hooks/useReplayGainApplication';
 import { getPreferredStorageUrls } from '../utils/audioUtils';
 import { createProjectMPCMFeed, notifyInAppProjectMTrackChange } from '../utils/projectMBridge';
-import { probeRemoteAudio } from '../utils/rangeFetch';
+import { probeMedia } from '../audio/mediaProbe';
 import type { EngineDeps } from './PlaybackEngine';
 import { readLocalTrack } from './localTracks';
 import { resolveLocalFile } from '../storage/localLibrary';
@@ -22,7 +22,7 @@ export function browserEngineDeps(): EngineDeps {
     setPlaybackActive: (active) => sharedAudioContextManager.setPlaybackActive(active),
     candidateUrls: getPreferredStorageUrls,
     fetchTrackBytes,
-    probeContentLength: async (url, signal) => (await probeRemoteAudio(url, signal)).contentLength,
+    probeContentLength: async (url, signal, knownSize) => knownSize ?? (await probeMedia({ url }, signal)).size,
     recordPlay: (id) => {
       void recordPlay(id);
       recordLibraryPlay(id).catch(() => { /* the next sync brings the host's count */ });
