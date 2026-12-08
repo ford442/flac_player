@@ -12,27 +12,28 @@ const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
 
 describe('projectM host heap', () => {
   let engine: ProjectMEngine | null = null;
-  let canvas: HTMLCanvasElement | null = null;
+  let host: HTMLDivElement | null = null;
 
   afterEach(() => {
     engine?.destroy();
-    canvas?.remove();
+    host?.remove();
     engine = null;
-    canvas = null;
+    host = null;
   });
 
   it('renders and cycles presets inside the capped heap', async () => {
-    canvas = document.createElement('canvas');
-    canvas.id = 'canvas';
-    canvas.style.width = '640px';
-    canvas.style.height = '360px';
-    document.body.appendChild(canvas);
+    // The engine owns its canvas; it sizes it from the container it is attached to.
+    host = document.createElement('div');
+    host.style.width = '640px';
+    host.style.height = '360px';
+    document.body.appendChild(host);
     engine = new ProjectMEngine();
+    engine.attach(host);
     const errors: string[] = [];
     const onError = (e: ErrorEvent) => errors.push(e.message);
     window.addEventListener('error', onError);
     try {
-      expect(await engine.load(canvas)).toBe(true);
+      expect(await engine.load()).toBe(true);
       const module = (engine as unknown as { module: ProjectMWasmModule }).module;
       const heap = () => module.wasmMemory!.buffer.byteLength;
       const initial = heap();
@@ -46,7 +47,7 @@ describe('projectM host heap', () => {
           pcm[2 * n + 1] = v;
         }
         engine.addPCM(pcm, 2);
-        if (i % 30 === 29) engine.nextPreset(true);
+        if (i % 30 === 29) void engine.nextPreset();
         await frame();
         peak = Math.max(peak, heap());
       }

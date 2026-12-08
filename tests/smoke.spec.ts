@@ -77,7 +77,7 @@ test.describe('FLAC Player Smoke Tests', () => {
           destinations.add(this.destination);
         }
 
-        createAnalyser(): AnalyserNode {
+        override createAnalyser(): AnalyserNode {
           const analyser = super.createAnalyser();
           analysers.push(analyser);
           return analyser;
@@ -85,13 +85,13 @@ test.describe('FLAC Player Smoke Tests', () => {
       }
 
       const originalConnect = AudioNode.prototype.connect;
-      AudioNode.prototype.connect = function (...args: Parameters<AudioNode['connect']>) {
-        if (destinations.has(args[0])) counters.destinationConnections += 1;
+      AudioNode.prototype.connect = function (this: AudioNode, ...args: Parameters<AudioNode['connect']>) {
+        if (destinations.has(args[0] as unknown as AudioNode)) counters.destinationConnections += 1;
         return originalConnect.apply(this, args);
       } as AudioNode['connect'];
 
       const originalDisconnect = AudioNode.prototype.disconnect;
-      AudioNode.prototype.disconnect = function (...args: Parameters<AudioNode['disconnect']>) {
+      AudioNode.prototype.disconnect = function (this: AudioNode, ...args: Parameters<AudioNode['disconnect']>) {
         counters.disconnects += 1;
         return originalDisconnect.apply(this, args);
       } as AudioNode['disconnect'];

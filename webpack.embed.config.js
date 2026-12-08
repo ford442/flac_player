@@ -14,7 +14,19 @@ const HtmlWebpackPlugin = require('html-webpack-plugin');
 
 const tsRule = {
   test: /\.tsx?$/,
-  use: { loader: 'ts-loader', options: { compilerOptions: { noEmit: false } } },
+  use: {
+    loader: 'ts-loader',
+    options: {
+      // Types are checked by `npm run typecheck` (tsc -b, one project per runtime);
+      // webpack only transpiles, so workers, the service worker and the worklet
+      // bundle with the page's tsconfig without false DOM/WebWorker errors.
+      transpileOnly: true,
+      configFile: path.resolve(__dirname, 'tsconfig.app.json'),
+      compilerOptions: {
+        composite: false, declaration: false, emitDeclarationOnly: false, noEmit: false,
+      },
+    },
+  },
   exclude: /node_modules/,
 };
 

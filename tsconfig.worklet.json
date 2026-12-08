@@ -1,0 +1,13 @@
+{
+  // AudioWorkletGlobalScope: no window/document. Globals come from
+  // src/audio/worklets/audioWorkletGlobal.d.ts. The two .js processors opt in with
+  // // @ts-check.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2020", "WebWorker"],
+    "types": [],
+    "outDir": "./node_modules/.cache/tsc/worklet",
+    "tsBuildInfoFile": "./node_modules/.cache/tsc/worklet.tsbuildinfo"
+  },
+  "include": ["src/audio/worklets/**/*"]
+}

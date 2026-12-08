@@ -41,8 +41,12 @@ export interface DspChainOptions {
   analysisRing: SharedArrayBuffer | null;
 }
 
-/** EQ type codes shared with dsp_chain.h (DspEqType). */
-export const DSP_EQ_TYPE_CODES: Partial<Record<BiquadFilterType, number>> = {
+/**
+ * EQ type codes shared with dsp_chain.h (DspEqType). Keyed by BiquadFilterType names,
+ * typed as strings because this file is also compiled for AudioWorkletGlobalScope,
+ * which has no DOM lib to supply that type.
+ */
+export const DSP_EQ_TYPE_CODES: Readonly<Partial<Record<string, number>>> = {
   lowshelf: 0,
   peaking: 1,
   highshelf: 2,

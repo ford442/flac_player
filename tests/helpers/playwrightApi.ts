@@ -61,7 +61,7 @@ export async function stubWasmBackendImports(page: Page): Promise<void> {
       HEAPU8: new Uint8Array(0),
     };
 
-    const originalImport = window.__webpack_chunk_load__ as ((id: string) => Promise<void>) | undefined;
+    const originalImport = (window as unknown as { __webpack_chunk_load__?: (id: string) => Promise<void> }).__webpack_chunk_load__;
 
     // Webpack 5 uses __webpack_chunk_load__ for async chunks; stub SDL chunk URLs.
     (window as unknown as { __webpack_chunk_load__: (id: string) => Promise<void> }).__webpack_chunk_load__ =

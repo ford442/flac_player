@@ -73,7 +73,7 @@ describe('resolveVisualizerBackend', () => {
   });
 
   it('stays fail-closed on webgpu when no preference is set', () => {
-    delete (navigator as Navigator & { gpu?: unknown }).gpu;
+    Reflect.deleteProperty(navigator, 'gpu');
     expect(resolveVisualizerBackend(null)).toBe('webgpu');
   });
 

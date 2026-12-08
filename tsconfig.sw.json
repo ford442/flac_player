@@ -1,0 +1,16 @@
+{
+  // The service worker (workbox InjectManifest bundles src/sw/service-worker.ts).
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2020", "WebWorker"],
+    "types": [],
+    "outDir": "./node_modules/.cache/tsc/sw",
+    "tsBuildInfoFile": "./node_modules/.cache/tsc/sw.tsbuildinfo"
+  },
+  "include": [
+    "src/sw/service-worker.ts",
+    "src/sw/workbox-env.d.ts",
+    "src/sw/swMessages.ts",
+    "src/sw/rangeResponse.ts"
+  ]
+}

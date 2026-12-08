@@ -7,7 +7,7 @@ export async function captureAnalysers(page: Page): Promise<void> {
     const analysers: AnalyserNode[] = [];
 
     class TrackedAudioContext extends OriginalAudioContext {
-      createAnalyser(): AnalyserNode {
+      override createAnalyser(): AnalyserNode {
         const analyser = super.createAnalyser();
         analysers.push(analyser);
         return analyser;

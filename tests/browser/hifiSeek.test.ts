@@ -55,23 +55,23 @@ describe('hi-fi stream seek', () => {
       // Deliberately wrong hint: 40 s must come from STREAMINFO (proves the Range/seek path).
       await backend.loadFromURLStreaming!(seekUrl, { expectedDuration: 39 });
       expect(backend.getCapabilities().seek).toBe(true);
-      expect(backend.getDuration()).toBeCloseTo(40, 6);
+      expect(backend.getState().duration).toBeCloseTo(40, 6);
       await waitFor(() => tap.frames.some((n) => n >= 0));
       expect(tap.rate).toBe(RATE);
 
       for (const target of [30, 39.5, 0, 12.345]) {
         tap.clear();
         backend.seek(target);
-        expect(backend.getCurrentTime()).toBeCloseTo(target, 6);
+        expect(backend.getState().currentTime).toBeCloseTo(target, 6);
         const targetSample = Math.round(target * RATE);
         const first = await waitFor(() => { const f = firstFrameNear(tap.frames, targetSample); return f === null ? false : { f }; }).then((r) => r.f).catch(() => {
           throw new Error(`target ${target}: frames ${JSON.stringify(tap.frames.filter((n) => n >= 0).slice(0, 5))} … ${tap.frames.length} state ${JSON.stringify(backend.getState())}`);
         });
         expect(first).toBe(targetSample); // sample-accurate restart
 
-        await waitFor(() => backend.getCurrentTime() > target + 0.15); // settle
+        await waitFor(() => backend.getState().currentTime > target + 0.15); // settle
         const last = tap.frames.filter((n) => n >= 0).at(-1)!;
-        expect(Math.abs(last / RATE - backend.getCurrentTime())).toBeLessThan(UI_TOLERANCE_S);
+        expect(Math.abs(last / RATE - backend.getState().currentTime)).toBeLessThan(UI_TOLERANCE_S);
       }
     });
   });
@@ -80,18 +80,18 @@ describe('hi-fi stream seek', () => {
     await withBackend('sdl', async (backend) => {
       await backend.loadFromURLStreaming!(seekUrl, { expectedDuration: 39 });
       expect(backend.getCapabilities().seek).toBe(true);
-      expect(backend.getDuration()).toBeCloseTo(40, 6); // STREAMINFO, not the hint
+      expect(backend.getState().duration).toBeCloseTo(40, 6); // STREAMINFO, not the hint
 
       for (const target of [30, 39.5, 0, 12.345]) {
         backend.seek(target);
-        expect(backend.getCurrentTime()).toBeCloseTo(target, 3);
+        expect(backend.getState().currentTime).toBeCloseTo(target, 3);
         // Settled = audio flowing again at the new position.
-        await waitFor(() => backend.getCurrentTime() > target + 0.15);
+        await waitFor(() => backend.getState().currentTime > target + 0.15);
         const recent = sdlRecentIndices(backend, 512).filter((n) => n >= 0);
         expect(recent.length, `target ${target} state ${JSON.stringify(backend.getState())}`).toBeGreaterThan(0);
         const audible = recent.at(-1)! / RATE;
         expect(audible).toBeGreaterThanOrEqual(target);
-        expect(Math.abs(audible - backend.getCurrentTime())).toBeLessThan(UI_TOLERANCE_S);
+        expect(Math.abs(audible - backend.getState().currentTime)).toBeLessThan(UI_TOLERANCE_S);
       }
     });
   });
@@ -107,12 +107,12 @@ describe('hi-fi stream seek', () => {
       backend.seek(20);
       backend.seek(25); // back-to-back: the first restart is aborted mid-flight
       backend.play();
-      await waitFor(() => backend.getCurrentTime() > 25.2);
+      await waitFor(() => backend.getState().currentTime > 25.2);
       const recent = sdlRecentIndices(backend, 512).filter((n) => n >= 0);
       const audible = recent.at(-1)! / RATE;
       expect(audible).toBeGreaterThanOrEqual(25);
       expect(audible).toBeLessThan(26);
-      expect(Math.abs(audible - backend.getCurrentTime())).toBeLessThan(UI_TOLERANCE_S);
+      expect(Math.abs(audible - backend.getState().currentTime)).toBeLessThan(UI_TOLERANCE_S);
     });
   });
 
@@ -157,8 +157,8 @@ describe('hi-fi gapless splice', () => {
 
       await waitFor(() => events.length > 0, 10_000);
       expect(events[0].alreadyPlayingNext).toBe(true);
-      expect(backend.getDuration()).toBeCloseTo(3, 6);
-      expect(backend.getCurrentTime()).toBeLessThan(0.3);
+      expect(backend.getState().duration).toBeCloseTo(3, 6);
+      expect(backend.getState().currentTime).toBeLessThan(0.3);
       await sleep(300);
       assertGapless(tap.frames);
     });
@@ -181,8 +181,8 @@ describe('hi-fi gapless splice', () => {
         return spliceWindow !== null && events.length > 0;
       }, 10_000);
       expect(events[0].alreadyPlayingNext).toBe(true);
-      expect(backend.getDuration()).toBeCloseTo(3, 6);
-      expect(backend.getCurrentTime()).toBeLessThan(0.5);
+      expect(backend.getState().duration).toBeCloseTo(3, 6);
+      expect(backend.getState().currentTime).toBeLessThan(0.5);
       assertGapless(spliceWindow!);
     });
   });

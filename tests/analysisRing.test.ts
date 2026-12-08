@@ -38,6 +38,7 @@ beforeAll(async () => {
   vi.stubGlobal('registerProcessor', (_name: string, ctor: ProcessorCtor) => {
     DspChainProcessor = ctor;
   });
+  // @ts-expect-error -- a script, not a module: it only calls registerProcessor()
   await import('../src/audio/worklets/dspChainProcessor.js');
 });
 
@@ -115,7 +116,7 @@ describe('analysis ring (dsp-chain worklet writer → AnalysisRingReader)', () =
     const ring = ringBuffer(1024);
     const p = processor(ring);
     const reader = readerForRingBuffer(ring);
-    let last = new Float32Array(0);
+    let last: Float32Array = new Float32Array(0);
     for (let q = 0; q < 11; q++) last = quantum(p, q * 128); // 2816 floats through 1024
     const snap = reader.readLatest(10_000)!;
     // Capped at (capacity − writer margin) / channels: margin = capacity / 2 here.
@@ -181,7 +182,7 @@ describe('analysis ring (dsp-chain worklet writer → AnalysisRingReader)', () =
     expect(idle.frames).toBe(0);
     expect(idle.next).toEqual(read.next);
 
-    let last = new Float32Array(0);
+    let last: Float32Array = new Float32Array(0);
     for (let q = 3; q < 6; q++) last = quantum(p, q * 128);
     const lapped = reader.readSince(read.next)!;
     expect(lapped.gap).toBe(true);

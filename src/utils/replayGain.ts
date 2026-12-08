@@ -63,7 +63,12 @@ export function clampReplayGainDb(db: number): number {
 }
 
 /** Parse ReplayGain tags from music-metadata `common` fields. */
-export function parseReplayGainFromCommon(common: ICommonTagsResult): ReplayGainTags {
+export function parseReplayGainFromCommon(
+  common: Pick<
+    ICommonTagsResult,
+    'replaygain_track_gain' | 'replaygain_album_gain' | 'replaygain_track_peak' | 'replaygain_album_peak'
+  >,
+): ReplayGainTags {
   const trackDb = common.replaygain_track_gain?.dB;
   const albumDb = common.replaygain_album_gain?.dB;
   const trackPeak = common.replaygain_track_peak?.ratio;

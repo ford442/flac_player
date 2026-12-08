@@ -95,7 +95,7 @@ describe('runChore dispatcher', () => {
     expect(getAdoptedDevice()).toBeNull();
     await runChore({ kind: 'reduce_minmax', pcm: new Float32Array(64), prefer: 'auto' });
     expect(requestDevice).not.toHaveBeenCalled();
-    delete (navigator as Navigator & { gpu?: unknown }).gpu;
+    Reflect.deleteProperty(navigator, 'gpu');
   });
 
   it('kill switch keeps auto mode off WebGPU even if a device were adopted', async () => {

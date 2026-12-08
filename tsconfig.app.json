@@ -1,0 +1,24 @@
+{
+  // The page (main thread): DOM, WebGPU, React. No Node types: `process.env.REACT_APP_*`
+  // is declared by src/env.d.ts because webpack's DefinePlugin replaces it.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "types": ["@webgpu/types"],
+    "outDir": "./node_modules/.cache/tsc/app",
+    "tsBuildInfoFile": "./node_modules/.cache/tsc/app.tsbuildinfo"
+  },
+  "include": ["src/**/*"],
+  "exclude": [
+    "src/sdl/build",
+    // Other runtimes' entry points (own tsconfig). Page code never imports them: it
+    // reaches them through `new URL(…, import.meta.url)` / audioWorklet.addModule.
+    "src/workers",
+    "src/sw/service-worker.ts",
+    "src/sw/workbox-env.d.ts",
+    "src/audio/worklets/audioWorkletGlobal.d.ts",
+    "src/audio/worklets/flacProcessor.ts",
+    "src/audio/worklets/dspChainProcessor.js",
+    "src/audio/worklets/sdlEngineProcessor.js"
+  ]
+}

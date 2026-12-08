@@ -1,0 +1,23 @@
+{
+  // vitest (jsdom, node and browser mode) and the Playwright specs: DOM + Node +
+  // vitest globals. Includes src/ because composite needs every imported file listed.
+  // Runtime-specific entry points that tests import (worker, service worker, worklet
+  // processors) are checked here with these libs and, separately, with their own.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "target": "ES2022",
+    "types": ["node", "vitest/globals", "@webgpu/types"],
+    // Tests index arrays they have just asserted on; `!` on every read is noise, not safety.
+    "noUncheckedIndexedAccess": false,
+    "outDir": "./node_modules/.cache/tsc/test",
+    "tsBuildInfoFile": "./node_modules/.cache/tsc/test.tsbuildinfo"
+  },
+  "include": ["tests/**/*", "src/**/*"],
+  "exclude": [
+    "src/sdl/build",
+    // Declare `process` / `self` for webpack-built runtimes; here Node's own types apply.
+    "src/env.d.ts",
+    "src/sw/workbox-env.d.ts"
+  ]
+}

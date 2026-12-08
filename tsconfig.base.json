@@ -1,0 +1,31 @@
+{
+  // Options every project shares. Each runtime (page, worker, service worker,
+  // audio worklet, tests) has its own tsconfig.<name>.json that picks `lib`,
+  // `types` and the files it covers, so a DOM global in a worker or a Node global
+  // in page code is a type error. `npm run typecheck` is `tsc -b` over all of them.
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "resolveJsonModule": true,
+    "allowJs": true,
+    "isolatedModules": true,
+    "allowSyntheticDefaultImports": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+
+    // Project references need `composite`, which needs emit. Nothing is emitted for
+    // use (webpack/vite transpile): only the declarations and build info land in
+    // node_modules/.cache/tsc so `tsc -b` can skip projects whose inputs are unchanged.
+    "composite": true,
+    "emitDeclarationOnly": true,
+    "declaration": true
+  }
+}

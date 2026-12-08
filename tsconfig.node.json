@@ -1,0 +1,12 @@
+{
+  // Tool configs that run in Node: vitest*, playwright*.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2022"],
+    "target": "ES2022",
+    "types": ["node"],
+    "outDir": "./node_modules/.cache/tsc/node",
+    "tsBuildInfoFile": "./node_modules/.cache/tsc/node.tsbuildinfo"
+  },
+  "include": ["vitest*.ts", "playwright*.ts"]
+}

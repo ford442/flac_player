@@ -112,7 +112,9 @@ flac_player/
 │   ├── tests/                  # pytest: test_rooms.py, test_playlists.py, test_replaygain.py
 │   └── data/                   # Runtime data (gitignored): music/, songs/index.json
 ├── package.json                # NPM dependencies and scripts
-├── tsconfig.json               # TypeScript configuration (strict mode enabled)
+├── tsconfig.json               # Solution file: `tsc -b` builds the projects below
+├── tsconfig.base.json          # Shared compiler options (strict mode enabled)
+├── tsconfig.{app,worker,sw,worklet,test,node}.json  # One project per runtime (lib/types differ)
 ├── webpack.config.js           # Webpack build configuration
 ├── .eslintrc.json              # ESLint rules
 ├── netlify.toml                # Netlify deployment config
@@ -154,7 +156,8 @@ npm run build:all
 # Code linting
 npm run lint
 
-# Strict TypeScript validation (required before committing)
+# Strict TypeScript validation (required before committing): tsc -b over one project
+# per runtime (page, worker, service worker, audio worklet, tests, tool configs)
 npm run typecheck
 
 # Run the FastAPI backend (default port 7860)

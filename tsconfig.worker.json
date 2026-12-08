@@ -1,0 +1,21 @@
+{
+  // Dedicated workers: WebWorker lib, no DOM. composite requires every imported
+  // file to be matched by `include`, so a new import from a worker is added below
+  // (tsc says "File … is not listed within the file list of project").
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2020", "WebWorker"],
+    "types": [],
+    "outDir": "./node_modules/.cache/tsc/worker",
+    "tsBuildInfoFile": "./node_modules/.cache/tsc/worker.tsbuildinfo"
+  },
+  "include": [
+    "src/workers/**/*",
+    "src/catalog/folderScanCore.ts",
+    "src/catalog/scanWorkerProtocol.ts",
+    "src/storage/folderWalk.ts",
+    "src/types/library.ts",
+    "src/types/track.ts",
+    "src/utils/replayGain.ts"
+  ]
+}

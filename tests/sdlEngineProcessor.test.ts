@@ -35,6 +35,7 @@ beforeAll(async () => {
     registeredName = name;
     SdlEngineProcessor = ctor;
   });
+  // @ts-expect-error -- a script, not a module: it only calls registerProcessor()
   await import('../src/audio/worklets/sdlEngineProcessor.js');
 });
 

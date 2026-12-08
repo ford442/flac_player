@@ -16,7 +16,7 @@
     "build:embed": "webpack --config webpack.embed.config.js --mode production",
     "build:all": "npm run build:wasm && npm run build",
     "lint": "eslint src --ext .js,.jsx,.ts,.tsx",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc -b",
     "test": "npm run test:unit && npm run test:decoder && npm run test:streaming && npm run test:e2e",
     "test:unit": "vitest run",
     "test:decoder": "vitest run --config vitest.decoder.config.ts",
