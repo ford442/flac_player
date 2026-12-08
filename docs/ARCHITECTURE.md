@@ -34,7 +34,7 @@ flowchart TB
 
   subgraph FX["Shared audio graph"]
     ACM["AudioContextManager"]
-    EQ["dsp-chain worklet (dsp_chain.h WASM)<br/>fallback: EQChain + ReplayGainNode"]
+    EQ["dsp-chain worklet (dsp_chain.h WASM)<br/>fallback: Gain + EQChain + LimiterNode"]
     Analyser["AnalyserNode"]
   end
 
@@ -205,7 +205,7 @@ In-app ProjectMHost OR postMessage / BroadcastChannel('projectm-audio')
 ### AudioContextManager (`src/audio/AudioContextManager.ts`)
 
 - Single shared `AudioContext`
-- Speaker DSP (ReplayGain → limiter → volume → 5-band EQ) in the `dsp-chain` AudioWorklet: `src/sdl/dsp_chain.h` compiled to `public/dsp-chain.wasm`; `EQChain.ts` / `ReplayGainNode.ts` are the fallback (see `docs/AUDIO_BACKENDS.md` → Speaker-path DSP)
+- Speaker DSP (ReplayGain + pre-amp → pitch hold → 5-band EQ → true-peak limiter → volume) in the `dsp-chain` AudioWorklet: `src/sdl/dsp_chain.h` (+ `dsp_limiter.h`) compiled to `public/dsp-chain.wasm`; a `GainNode` / `EQChain.ts` / `LimiterNode.ts` are the fallback (see `docs/AUDIO_BACKENDS.md` → Speaker-path DSP)
 - Analyser policy (`fftSize`, smoothing, dB range) set explicitly from `analyserPolicy.ts`
 - Application-lifetime device: backends connect/disconnect sources and never `suspend()` it
 - `connectInput()` / `connectVisualizerFeed()` routing

@@ -3,8 +3,8 @@
 // src/sdl/dsp_fft.h spectrum and src/sdl/dsp_loudness.h meter for main-thread
 // analysis instances (src/audio/wasmFft.ts, src/audio/loudnessMeter.ts).
 //
-// ReplayGain -> limiter -> volume -> pitch hold -> EQ for every backend (the
-// `sdl` engine plays into the same graph since #268). No pthread; the worklet
+// ReplayGain + pre-amp -> pitch hold -> EQ -> true-peak limiter -> volume for
+// every backend (the `sdl` engine plays into the same graph since #268). No pthread; the worklet
 // is the only thread that touches state, so the atomics in DspParams are
 // uncontended. An instance is either the worklet's (process, stretch) or a
 // main-thread analysis instance (fft_spectrum, loudness_*), never both.
@@ -34,6 +34,7 @@ void set_eq_band(int index, int type, float freq, float q, float gainDb) {
     dsp_set_eq_band(index, type, freq, q, gainDb);
 }
 
+/** ReplayGain with pre-amp (linear, ramped) and the limiter switch (crossfaded). */
 EMSCRIPTEN_KEEPALIVE
 void set_replaygain(float linear, int limiterEnabled) {
     dsp_set_replaygain(linear, limiterEnabled);
@@ -59,6 +60,14 @@ EMSCRIPTEN_KEEPALIVE
 int configure_stretch(int channels, int sampleRate) {
     return dsp_stretch_configure(g_dspStretch, channels, sampleRate);
 }
+
+/**
+ * Delay the true-peak limiter (dsp_limiter.h) adds at `sampleRate` while it is
+ * on, in frames (look-ahead + detector lag); 0 while off. Pure: the worklet
+ * reports it next to the stretch latency from its constructor.
+ */
+EMSCRIPTEN_KEEPALIVE
+int limiter_latency_frames(int sampleRate) { return dsp_limiter_latency_frames(sampleRate); }
 
 /** 1 while the stretched signal is (part of) the output. */
 EMSCRIPTEN_KEEPALIVE

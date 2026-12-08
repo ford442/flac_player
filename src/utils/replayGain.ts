@@ -1,11 +1,18 @@
 import type { ICommonTagsResult } from 'music-metadata';
 import type { PlaylistTrack } from '../types/library';
 
-/** User-selectable ReplayGain application mode. */
-export type ReplayGainMode = 'off' | 'track' | 'album';
+/**
+ * User-selectable ReplayGain application mode. `auto` uses the album gain while
+ * the queue plays an album in order (a neighbouring item shares the current
+ * track's album) and the track gain otherwise.
+ */
+export type ReplayGainMode = 'off' | 'track' | 'album' | 'auto';
 
+export const REPLAYGAIN_MODES: readonly ReplayGainMode[] = ['off', 'track', 'album', 'auto'];
 export const REPLAYGAIN_DB_MIN = -12;
 export const REPLAYGAIN_DB_MAX = 12;
+export const PREAMP_DB_MIN = -12;
+export const PREAMP_DB_MAX = 12;
 export const DEFAULT_REPLAYGAIN_MODE: ReplayGainMode = 'off';
 
 export interface ReplayGainTags {
@@ -17,7 +24,32 @@ export interface ReplayGainTags {
 
 export interface ReplayGainSettings {
   mode: ReplayGainMode;
+  /** The true-peak limiter after the EQ. Peak protection below does not depend on it. */
   limiterEnabled: boolean;
+  /** dB added to the tag gain of tracks with ReplayGain tags (default 0). */
+  preampDb?: number;
+  /** dB applied to tracks without ReplayGain tags (default 0). */
+  untaggedPreampDb?: number;
+}
+
+/** Where the gain came from: a tag, the untagged pre-amp, or nothing (mode off). */
+export type ReplayGainSource = 'album' | 'track' | 'untagged' | 'off';
+
+export interface ResolvedReplayGain {
+  source: ReplayGainSource;
+  /** Final gain: tag (clamped) + pre-amp, lowered by peak protection. */
+  gainDb: number;
+  /** The peak tag paired with the chosen gain (same source), when present. */
+  peak?: number;
+  /** Peak protection lowered the gain. */
+  peakLimited: boolean;
+}
+
+/** The queue around the track being played (for `auto`). */
+export interface ReplayGainQueueContext {
+  queue: readonly PlaylistTrack[];
+  /** Index of the current track in `queue`; found by id when omitted or stale. */
+  index?: number;
 }
 
 /** Convert decibels to linear gain (10^(dB/20)). */
@@ -59,69 +91,85 @@ export function hasReplayGainMetadata(track: PlaylistTrack): boolean {
   return track.replaygain_track_db !== undefined || track.replaygain_album_db !== undefined;
 }
 
-/**
- * Album mode uses the first queued track's album gain (reference album for the session).
- * Falls back to the current track's album gain when the queue is empty.
- */
-export function resolveAlbumReferenceDb(
-  queue: PlaylistTrack[],
-  fallbackTrack?: PlaylistTrack | null
-): number | undefined {
-  const ref = queue[0] ?? fallbackTrack;
-  return ref?.replaygain_album_db;
+function clampPreampDb(db: number | undefined): number {
+  if (db === undefined || !Number.isFinite(db)) return 0;
+  return Math.max(PREAMP_DB_MIN, Math.min(PREAMP_DB_MAX, db));
 }
 
-/** Select the dB offset for the active mode, or 0 when off / missing tags. */
-export function resolveReplayGainDb(
+/**
+ * Two queue items belong to the same album when both carry the same album gain
+ * and album peak: those tags are computed over the whole album, so tracks of
+ * one album share them and tracks of different albums practically never do.
+ */
+export function sharesAlbum(a: PlaylistTrack | undefined, b: PlaylistTrack | undefined): boolean {
+  if (!a || !b || a.id === b.id) return false;
+  if (a.replaygain_album_db === undefined || b.replaygain_album_db === undefined) return false;
+  return a.replaygain_album_db === b.replaygain_album_db && a.replaygain_album_peak === b.replaygain_album_peak;
+}
+
+/** `auto`: is the track played as part of its album (a queue neighbour shares the album)? */
+export function isPlayedAsAlbum(track: PlaylistTrack, context?: ReplayGainQueueContext): boolean {
+  if (!context || context.queue.length < 2) return false;
+  const { queue } = context;
+  let index = context.index ?? -1;
+  if (queue[index]?.id !== track.id) index = queue.findIndex((t) => t.id === track.id);
+  if (index < 0) return false;
+  return sharesAlbum(track, queue[index - 1]) || sharesAlbum(track, queue[index + 1]);
+}
+
+/** Which tag the mode reads for this track: the preferred one, else the other one. */
+function chooseTag(
+  track: PlaylistTrack,
+  mode: Exclude<ReplayGainMode, 'off'>,
+  context?: ReplayGainQueueContext
+): 'album' | 'track' | null {
+  const hasAlbum = track.replaygain_album_db !== undefined;
+  const hasTrack = track.replaygain_track_db !== undefined;
+  const preferAlbum = mode === 'album' || (mode === 'auto' && isPlayedAsAlbum(track, context));
+  if (preferAlbum) return hasAlbum ? 'album' : hasTrack ? 'track' : null;
+  return hasTrack ? 'track' : hasAlbum ? 'album' : null;
+}
+
+/**
+ * The gain for `track`. Album mode uses the track's own album gain, then its
+ * track gain. The peak always comes from the same tag as the gain, and peak
+ * protection (gain x peak <= 0 dBFS) applies whether or not the limiter is on.
+ * The pre-amp is added for tagged tracks; untagged tracks get the untagged pre-amp.
+ */
+export function resolveReplayGain(
   track: PlaylistTrack,
   settings: ReplayGainSettings,
-  albumReferenceDb?: number
-): number {
-  if (settings.mode === 'off') return 0;
+  context?: ReplayGainQueueContext
+): ResolvedReplayGain {
+  if (settings.mode === 'off') return { source: 'off', gainDb: 0, peakLimited: false };
+  const tag = chooseTag(track, settings.mode, context);
+  if (!tag) return { source: 'untagged', gainDb: clampPreampDb(settings.untaggedPreampDb), peakLimited: false };
 
-  let rawDb = 0;
-  if (settings.mode === 'track') {
-    rawDb = track.replaygain_track_db ?? 0;
-  } else {
-    rawDb = albumReferenceDb ?? track.replaygain_album_db ?? track.replaygain_track_db ?? 0;
-  }
-
-  if (rawDb === 0) return 0;
-  return clampReplayGainDb(rawDb);
+  const tagDb = tag === 'album' ? track.replaygain_album_db! : track.replaygain_track_db!;
+  const peak = tag === 'album' ? track.replaygain_album_peak : track.replaygain_track_peak;
+  const gainDb = clampReplayGainDb(tagDb) + clampPreampDb(settings.preampDb);
+  const limited = applyPeakProtection(gainDb, peak);
+  return {
+    source: tag,
+    gainDb: limited,
+    ...(peak !== undefined ? { peak } : {}),
+    peakLimited: limited < gainDb,
+  };
 }
 
 /**
- * When limiter is enabled and peak metadata exists, reduce positive gain to avoid clipping.
- * Uses the peak tag that matches the active mode when available.
+ * Lower `gainDb` so that `peak` (linear, the tag paired with the gain) stays at
+ * or below full scale. Never raises the gain; no peak, no change.
  */
-export function applyPeakLimiting(
-  gainDb: number,
-  track: PlaylistTrack,
-  mode: ReplayGainMode,
-  limiterEnabled: boolean
-): number {
-  if (!limiterEnabled || gainDb <= 0) return gainDb;
-
-  const peak = mode === 'album'
-    ? (track.replaygain_album_peak ?? track.replaygain_track_peak)
-    : (track.replaygain_track_peak ?? track.replaygain_album_peak);
-
-  if (peak === undefined || peak <= 0) return gainDb;
-
-  const headroomDb = 20 * Math.log10(1 / peak);
-  return Math.min(gainDb, headroomDb);
+export function applyPeakProtection(gainDb: number, peak: number | undefined): number {
+  if (peak === undefined || !Number.isFinite(peak) || peak <= 0) return gainDb;
+  return Math.min(gainDb, -20 * Math.log10(peak));
 }
 
 export function computeReplayGainLinear(
   track: PlaylistTrack,
   settings: ReplayGainSettings,
-  albumReferenceDb?: number
+  context?: ReplayGainQueueContext
 ): number {
-  const limitedDb = applyPeakLimiting(
-    resolveReplayGainDb(track, settings, albumReferenceDb),
-    track,
-    settings.mode,
-    settings.limiterEnabled
-  );
-  return dbToLinear(limitedDb);
+  return dbToLinear(resolveReplayGain(track, settings, context).gainDb);
 }

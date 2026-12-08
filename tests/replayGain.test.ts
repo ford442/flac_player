@@ -6,14 +6,15 @@ import { AudioContextManager } from '../src/audio/AudioContextManager';
 import { createAudioBackend } from '../src/audio/createAudioBackend';
 import { applyReplayGainToPlayer } from '../src/hooks/useReplayGainApplication';
 import {
-  applyPeakLimiting,
+  applyPeakProtection,
   clampReplayGainDb,
   computeReplayGainLinear,
   dbToLinear,
+  isPlayedAsAlbum,
   parseReplayGainFromCommon,
   replayGainTagsToTrackFields,
-  resolveAlbumReferenceDb,
-  resolveReplayGainDb,
+  resolveReplayGain,
+  type ReplayGainSettings,
 } from '../src/utils/replayGain';
 import type { PlaylistTrack } from '../src/types/library';
 import {
@@ -62,17 +63,8 @@ describe('replayGain utils', () => {
   });
 
   it('resolves track mode gain', () => {
-    expect(resolveReplayGainDb(loudTrack, { mode: 'track', limiterEnabled: true })).toBe(-6.5);
-    expect(resolveReplayGainDb(loudTrack, { mode: 'off', limiterEnabled: true })).toBe(0);
-  });
-
-  it('uses first queued track album gain in album mode', () => {
-    const queue: PlaylistTrack[] = [
-      { ...loudTrack, replaygain_album_db: -3.0 },
-      quietTrack,
-    ];
-    expect(resolveAlbumReferenceDb(queue)).toBe(-3.0);
-    expect(resolveReplayGainDb(quietTrack, { mode: 'album', limiterEnabled: false }, -3.0)).toBe(-3.0);
+    expect(resolveReplayGain(loudTrack, { mode: 'track', limiterEnabled: true }).gainDb).toBe(-6.5);
+    expect(resolveReplayGain(loudTrack, { mode: 'off', limiterEnabled: true })).toMatchObject({ source: 'off', gainDb: 0 });
   });
 
   it('matches perceived loudness between tagged tracks in track mode', () => {
@@ -83,18 +75,86 @@ describe('replayGain utils', () => {
     expect(relativeDb).toBeCloseTo(10.7, 0);
   });
 
-  it('limits positive gain using peak metadata when limiter is enabled', () => {
-    const hotTrack: PlaylistTrack = {
-      ...quietTrack,
-      replaygain_track_peak: 0.9,
-    };
-    const limited = applyPeakLimiting(4.2, hotTrack, 'track', true);
-    expect(limited).toBeLessThan(4.2);
-    expect(limited).toBeGreaterThan(0);
+  it('protects the tagged peak whether or not the limiter is on', () => {
+    const hotTrack: PlaylistTrack = { ...quietTrack, replaygain_track_peak: 0.9 };
+    const headroom = -20 * Math.log10(0.9);
+    for (const limiterEnabled of [true, false]) {
+      const resolved = resolveReplayGain(hotTrack, { mode: 'track', limiterEnabled });
+      expect(resolved.gainDb).toBeCloseTo(headroom, 9);
+      expect(resolved.peakLimited).toBe(true);
+    }
+    // A cut that still leaves an over-full-scale peak (lossy decode) is lowered too.
+    expect(applyPeakProtection(-1, 1.5)).toBeCloseTo(-20 * Math.log10(1.5), 9);
+    expect(applyPeakProtection(4.2, undefined)).toBe(4.2);
   });
 
-  it('does not limit when limiter is disabled', () => {
-    expect(applyPeakLimiting(4.2, quietTrack, 'track', false)).toBe(4.2);
+  it('takes the peak from the same tag as the gain', () => {
+    const track: PlaylistTrack = {
+      id: 't', name: 't.flac', url: 'https://example.com/t.flac',
+      replaygain_track_db: 6, replaygain_track_peak: 0.9, // allows +0.92 dB
+      replaygain_album_db: 6, replaygain_album_peak: 0.5, // allows +6.02 dB
+    };
+    expect(resolveReplayGain(track, { mode: 'track', limiterEnabled: false }).gainDb).toBeCloseTo(-20 * Math.log10(0.9), 9);
+    expect(resolveReplayGain(track, { mode: 'album', limiterEnabled: false })).toMatchObject({ source: 'album', gainDb: 6, peak: 0.5 });
+    // Album gain without an album peak: no peak to protect (the track peak belongs to another gain).
+    const noAlbumPeak = { ...track, replaygain_album_peak: undefined };
+    expect(resolveReplayGain(noAlbumPeak, { mode: 'album', limiterEnabled: false })).toMatchObject({ gainDb: 6, peakLimited: false });
+  });
+
+  it('adds the pre-amp to tagged tracks and the untagged pre-amp to the rest', () => {
+    const settings: ReplayGainSettings = { mode: 'track', limiterEnabled: false, preampDb: 3, untaggedPreampDb: -4 };
+    expect(resolveReplayGain(loudTrack, settings)).toMatchObject({ source: 'track', gainDb: -3.5 });
+    const untagged: PlaylistTrack = { id: 'u', name: 'u.flac', url: 'https://example.com/u.flac' };
+    expect(resolveReplayGain(untagged, settings)).toMatchObject({ source: 'untagged', gainDb: -4 });
+    expect(resolveReplayGain(untagged, { mode: 'off', limiterEnabled: false, untaggedPreampDb: -4 }).gainDb).toBe(0);
+    // The pre-amp is subject to peak protection like the tag gain.
+    const flat: PlaylistTrack = { ...untagged, replaygain_track_db: 0, replaygain_track_peak: 0.9 };
+    expect(resolveReplayGain(flat, { ...settings, preampDb: 6 }).gainDb).toBeCloseTo(-20 * Math.log10(0.9), 9);
+  });
+
+  describe('album mode', () => {
+    const album = (prefix: string, albumDb: number, albumPeak: number, trackDbs: number[]): PlaylistTrack[] =>
+      trackDbs.map((trackDb, i) => ({
+        id: `${prefix}${i}`,
+        name: `${prefix}${i}.flac`,
+        url: `https://example.com/${prefix}${i}.flac`,
+        replaygain_track_db: trackDb,
+        replaygain_track_peak: 0.5,
+        replaygain_album_db: albumDb,
+        replaygain_album_peak: albumPeak,
+      }));
+    const first = album('a', -3, 0.95, [-2, -4]);
+    const second = album('b', 2.5, 0.6, [3, 1.5]);
+    const queue = [...first, ...second];
+
+    it("applies each album's own gain in a two-album queue", () => {
+      const applied: number[] = [];
+      const player = { setReplayGainLinear: (linear: number) => applied.push(linear), setReplayGainLimiter: () => {} };
+      queue.forEach((track, index) => {
+        applyReplayGainToPlayer({ player, track, queue, queueIndex: index, settings: { mode: 'album', limiterEnabled: false } });
+      });
+      expect(applied.map((linear) => 20 * Math.log10(linear))).toEqual([
+        expect.closeTo(-3, 9), expect.closeTo(-3, 9), expect.closeTo(2.5, 9), expect.closeTo(2.5, 9),
+      ]);
+    });
+
+    it('falls back to the track gain when the track has no album gain', () => {
+      const single: PlaylistTrack = { ...loudTrack, replaygain_album_db: undefined };
+      expect(resolveReplayGain(single, { mode: 'album', limiterEnabled: false })).toMatchObject({ source: 'track', gainDb: -6.5 });
+    });
+
+    it('auto: album gain inside an album run, track gain for a track on its own', () => {
+      const loose: PlaylistTrack = { ...loudTrack, id: 'loose', replaygain_album_db: -9, replaygain_album_peak: 1 };
+      const mixed = [first[0]!, first[1]!, loose, second[0]!];
+      const settings: ReplayGainSettings = { mode: 'auto', limiterEnabled: false };
+      expect(isPlayedAsAlbum(first[0]!, { queue: mixed, index: 0 })).toBe(true);
+      expect(resolveReplayGain(first[1]!, settings, { queue: mixed, index: 1 })).toMatchObject({ source: 'album', gainDb: -3 });
+      expect(resolveReplayGain(loose, settings, { queue: mixed, index: 2 })).toMatchObject({ source: 'track', gainDb: -6.5 });
+      // A lone album track (neighbours from other albums) plays at its track gain.
+      expect(resolveReplayGain(second[0]!, settings, { queue: mixed })).toMatchObject({ source: 'track' });
+      // Without a queue there is nothing to compare: track gain.
+      expect(resolveReplayGain(first[0]!, settings).source).toBe('track');
+    });
   });
 
   it('applies tagged fixture gain and limiter settings to the real audio graph', async () => {

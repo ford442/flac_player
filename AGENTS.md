@@ -74,7 +74,8 @@ flac_player/
 │   │   ├── audio_engine.cpp    # C++ PCM and transport engine; no SDL audio device
 │   │   ├── engine_state.h / play_ring.h
 │   │   ├── dsp_fft.h           # fft_spectrum CPU golden (f32 Stockham, wasm SIMD) — built into dsp-chain.wasm
-│   │   ├── dsp_chain.h         # ReplayGain/limiter/volume/EQ — compiled for the shared DSP worklet
+│   │   ├── dsp_chain.h         # ReplayGain → pitch hold → EQ → limiter → volume — the shared DSP worklet
+│   │   ├── dsp_limiter.h       # true-peak look-ahead limiter (4× oversampled, channel-linked per frame)
 │   │   └── build.sh            # wrapper -> scripts/build-wasm.sh --sdl3
 │   ├── dsp/
 │   │   └── dsp_wasm_entry.cpp  # C exports over dsp_chain.h + dsp_fft.h -> public/dsp-chain.wasm (scripts/build-dsp-wasm.sh)
@@ -87,7 +88,7 @@ flac_player/
 │   ├── audio/                  # Shared graph + backend factory
 │   │   ├── createAudioBackend.ts
 │   │   ├── flacDecoder.ts, audioDecoder.ts   # decode (worker: src/workers/flacDecoderWorker.ts)
-│   │   ├── AudioContextManager.ts, DspChainNode.ts, EQChain.ts, ReplayGainNode.ts, analyserPolicy.ts
+│   │   ├── AudioContextManager.ts, DspChainNode.ts, EQChain.ts, LimiterNode.ts, analyserPolicy.ts
 │   │   ├── analysisRing.ts     # analysis ring reader / SAB allocation / active-tap registry
 │   │   ├── wasmFft.ts          # main-thread dsp_fft.h (dsp-chain.wasm `fft_spectrum`)
 │   │   ├── worklets/           # flacProcessor.ts, sdlEngineProcessor.js, dspChainProcessor.js (static, @ts-check)

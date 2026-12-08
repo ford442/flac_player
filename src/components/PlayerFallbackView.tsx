@@ -166,6 +166,9 @@ export const PlayerFallbackView: React.FC<PlayerFallbackViewProps> = ({
               crossfadeMs={audio.crossfadeMs} setCrossfadeMs={audio.setCrossfadeMs}
               replayGainMode={audio.replayGainMode} setReplayGainMode={audio.setReplayGainMode}
               replayGainLimiter={audio.replayGainLimiter} setReplayGainLimiter={audio.setReplayGainLimiter}
+              replayGainPreampDb={audio.replayGainPreampDb} setReplayGainPreampDb={audio.setReplayGainPreampDb}
+              replayGainUntaggedPreampDb={audio.replayGainUntaggedPreampDb}
+              setReplayGainUntaggedPreampDb={audio.setReplayGainUntaggedPreampDb}
               latencyMode={audio.latencyMode} setLatencyMode={audio.setLatencyMode}
               audioOutput={audioOutput}
               onClearCache={onClearCache}

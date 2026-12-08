@@ -14,6 +14,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
     src/dsp/dsp_wasm_entry.cpp \
     src/sdl/dsp_chain.h \
     src/sdl/dsp_fft.h \
+    src/sdl/dsp_limiter.h \
     src/sdl/dsp_loudness.h \
     src/sdl/dsp_stretch.h \
     | sort | sha256sum | awk '{print $1}'

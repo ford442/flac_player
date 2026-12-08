@@ -5,7 +5,6 @@ import { LOCAL_URL_SCHEME } from '../types/track';
 import {
   computeReplayGainLinear,
   replayGainTagsToTrackFields,
-  resolveAlbumReferenceDb,
   type ReplayGainSettings,
 } from '../utils/replayGain';
 
@@ -15,7 +14,10 @@ export type ReplayGainTarget = Pick<ConfigurableAudioBackend, 'setReplayGainLine
 export interface ReplayGainApplicationOptions {
   player: ReplayGainTarget | null;
   track: PlaylistTrack;
-  queue: PlaylistTrack[];
+  /** The queue around `track` (`auto` mode looks at its neighbours). */
+  queue: readonly PlaylistTrack[];
+  /** Index of `track` in `queue`, when known (the engine's cursor). */
+  queueIndex?: number;
   settings: ReplayGainSettings;
 }
 
@@ -39,12 +41,12 @@ export function applyReplayGainToPlayer({
   player,
   track,
   queue,
+  queueIndex,
   settings,
 }: ReplayGainApplicationOptions): void {
   if (!player?.setReplayGainLinear) return;
 
-  const albumReferenceDb = resolveAlbumReferenceDb(queue, track);
-  const linear = computeReplayGainLinear(track, settings, albumReferenceDb);
+  const linear = computeReplayGainLinear(track, settings, { queue, index: queueIndex });
   player.setReplayGainLinear(linear);
   player.setReplayGainLimiter?.(settings.limiterEnabled);
 }

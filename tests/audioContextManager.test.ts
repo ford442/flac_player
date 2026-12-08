@@ -3,6 +3,7 @@ import { AudioContextManager } from '../src/audio/AudioContextManager';
 import {
   RecordingAudioContext,
   installRecordingAudioContext,
+  type RecordingAudioNode,
 } from './helpers/recordingAudioContext';
 
 /** The pre-#259 policy: open and rebuild the context at each file's rate (now opt-in). */
@@ -91,10 +92,10 @@ describe('AudioContextManager native-rate policy (opt-in)', () => {
     expect(manager.getGraphGeneration()).toBe(1);
 
     const ctx = RecordingAudioContext.instances[1];
-    // ReplayGain in / out, master, speaker.
+    // ReplayGain, limiter in / out, master, speaker.
     expect(ctx.gainNodes[0].gain.value).toBeCloseTo(0.5, 6);
-    expect(ctx.gainNodes[2].gain.value).toBeCloseTo(0.42, 6);
-    expect(ctx.gainNodes[3].gain.value).toBe(0);
+    expect(ctx.gainNodes[3].gain.value).toBeCloseTo(0.42, 6);
+    expect(ctx.gainNodes[4].gain.value).toBe(0);
     expect(ctx.compressorNodes[0].threshold.value).toBe(-1);
     expect(manager.getEQGains()).toEqual([1, 2, 3, 4, 5]);
     expect(manager.isExternalPlaybackActive()).toBe(true);
@@ -128,7 +129,7 @@ describe('AudioContextManager native-rate policy (opt-in)', () => {
     const ctx = RecordingAudioContext.instances[0];
     expect(ctx.sampleRate).toBe(96000);
     expect(ctx.constructorOptions).toMatchObject({ sinkId: 'speaker-2' });
-    expect(ctx.gainNodes[2].gain.value).toBeCloseTo(0.5, 6);
+    expect(ctx.gainNodes[3].gain.value).toBeCloseTo(0.5, 6);
     expect(manager.getAnalyser()).not.toBeNull();
   });
 
@@ -264,12 +265,30 @@ describe('AudioContextManager device-rate default (#259 A2 / A8)', () => {
   });
 });
 
-describe('ReplayGain limiter channel width (#259 A1)', () => {
+describe('fallback limiter (LimiterNode) after the EQ, channel width (#259 A1)', () => {
   let restore: (() => void) | undefined;
 
   afterEach(() => {
     restore?.();
     restore = undefined;
+  });
+
+  it('runs ReplayGain -> EQ -> limiter -> master volume, like dsp_chain.h', async () => {
+    restore = installRecordingAudioContext();
+    const manager = new AudioContextManager();
+    manager.setReplayGainLimiter(true);
+    await manager.ensureForTrack({ channels: 2 });
+    const ctx = RecordingAudioContext.instances[0];
+    const [replayGain, limiterIn, limiterOut, master] = ctx.gainNodes;
+    // ReplayGain feeds the first EQ band; the EQ chain ends in the limiter's input.
+    const firstBand = replayGain.connections[0] as unknown as RecordingAudioNode;
+    expect(firstBand.constructor.name).toBe('RecordingBiquadFilterNode');
+    let band = firstBand;
+    for (let i = 1; i < 5; i++) band = band.connections[0] as unknown as RecordingAudioNode;
+    expect(band.connections).toEqual([limiterIn]);
+    expect(limiterIn.connections).toEqual([ctx.compressorNodes[0]]);
+    expect(ctx.compressorNodes[0].connections).toEqual([limiterOut]);
+    expect(limiterOut.connections).toEqual([master]);
   });
 
   it('keeps the (stereo-clamped) compressor out of the chain while the limiter is off', async () => {
@@ -279,8 +298,8 @@ describe('ReplayGain limiter channel width (#259 A1)', () => {
     await manager.ensureForTrack({ channels: 6 });
     const ctx = RecordingAudioContext.instances[0];
     expect(ctx.compressorNodes).toHaveLength(0);
-    // ReplayGain input feeds its output directly.
-    expect(ctx.gainNodes[0].connections).toEqual([ctx.gainNodes[1]]);
+    // The limiter's input feeds its output directly.
+    expect(ctx.gainNodes[1].connections).toEqual([ctx.gainNodes[2]]);
   });
 
   it('limits a 5.1 track per channel pair and merges back to six channels', async () => {
@@ -296,8 +315,8 @@ describe('ReplayGain limiter channel width (#259 A1)', () => {
     const [splitter, merger] = ctx.channelNodes.filter((n) => n.channels === 6);
     expect(splitter).toMatchObject({ kind: 'splitter', channels: 6 });
     expect(merger).toMatchObject({ kind: 'merger', channels: 6 });
-    expect(ctx.gainNodes[0].connections).toEqual([splitter]);
-    expect(merger.connections).toEqual([ctx.gainNodes[1]]);
+    expect(ctx.gainNodes[1].connections).toEqual([splitter]);
+    expect(merger.connections).toEqual([ctx.gainNodes[2]]);
     // Every splitter output reaches a pair and every merger input is fed.
     expect(splitter.ports.map((p) => p.output).sort()).toEqual([0, 1, 2, 3, 4, 5]);
     const mergerInputs = ctx.channelNodes
@@ -317,9 +336,9 @@ describe('ReplayGain limiter channel width (#259 A1)', () => {
     await manager.ensureForTrack({ channels: 2 });
     const ctx = RecordingAudioContext.instances[0];
     expect(ctx.compressorNodes).toHaveLength(1);
-    expect(ctx.gainNodes[0].connections).toEqual([ctx.compressorNodes[0]]);
+    expect(ctx.gainNodes[1].connections).toEqual([ctx.compressorNodes[0]]);
     manager.setReplayGainLimiter(false);
-    expect(ctx.gainNodes[0].connections).toEqual([ctx.gainNodes[1]]);
+    expect(ctx.gainNodes[1].connections).toEqual([ctx.gainNodes[2]]);
   });
 });
 
@@ -480,6 +499,8 @@ describe('pitch hold reporting (#283)', () => {
       stretchLatencyFrames,
       canHoldPitch: stretchLatencyFrames > 0,
       stretchLatency: stretchLatencyFrames / 48000,
+      limiterLatencyFrames: 257,
+      limiterLatency: 257 / 48000,
       setReplayGain: () => {},
       setVolume: () => {},
       setEQGains: () => {},
@@ -522,6 +543,18 @@ describe('pitch hold reporting (#283)', () => {
     expect(manager.getPitchHold().by).toBe('element');
     manager.setSourceRate(1.04, true, 'element');
     expect(setPlaybackRate).toHaveBeenLastCalledWith(1, true);
+  });
+
+  it('reports the limiter look-ahead while the limiter is on, and adds the pitch hold to the DSP latency', async () => {
+    const { manager } = await managerWithDsp(7200);
+    expect(manager.getLimiterLatency()).toBe(0);
+    expect(manager.getOutputInfo()?.limiterLatency).toBe(0);
+    manager.setReplayGainLimiter(true);
+    expect(manager.getLimiterLatency()).toBeCloseTo(257 / 48000, 9);
+    expect(manager.getOutputInfo()?.limiterLatency).toBeCloseTo(257 / 48000, 9);
+    expect(manager.getDspLatency()).toBeCloseTo(257 / 48000, 9);
+    manager.setSourceRate(1.25, true, 'graph');
+    expect(manager.getDspLatency()).toBeCloseTo(257 / 48000 + 0.15, 9);
   });
 
   it('reports pitch hold unavailable above the stretch format cap', async () => {

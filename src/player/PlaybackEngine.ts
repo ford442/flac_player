@@ -156,7 +156,10 @@ function sameGapless(a: GaplessSettings, b: GaplessSettings): boolean {
 }
 
 function sameReplayGain(a: ReplayGainSettings, b: ReplayGainSettings): boolean {
-  return a.mode === b.mode && a.limiterEnabled === b.limiterEnabled;
+  return a.mode === b.mode
+    && a.limiterEnabled === b.limiterEnabled
+    && (a.preampDb ?? 0) === (b.preampDb ?? 0)
+    && (a.untaggedPreampDb ?? 0) === (b.untaggedPreampDb ?? 0);
 }
 
 /** Only the ReplayGain fields of a track (what an enrichment adds). */
@@ -848,7 +851,7 @@ export class PlaybackEngine {
   }
 
   private onQueueChanged(prev: QueueState): void {
-    // The album reference level depends on the queue around the current track.
+    // `auto` ReplayGain depends on the queue around the current track.
     if (this.store.getState().queue.tracks !== prev.tracks) this.applyReplayGain();
     this.preloadNext();
   }
@@ -973,10 +976,12 @@ export class PlaybackEngine {
 
   private applyReplayGain(track: PlaylistTrack | null = this.store.getState().transport.currentTrack): void {
     if (!track) return;
+    const { tracks, currentIndex } = this.store.getState().queue;
     applyReplayGainToPlayer({
       player: this.backend,
       track,
-      queue: this.store.getState().queue.tracks,
+      queue: tracks,
+      queueIndex: currentIndex,
       settings: this.audio.replayGain,
     });
   }

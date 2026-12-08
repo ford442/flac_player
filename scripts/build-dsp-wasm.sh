@@ -3,8 +3,9 @@
 #
 #   scripts/build-dsp-wasm.sh    → public/dsp-chain.{js,wasm}
 #
-# Compiles the headers-only src/sdl/dsp_chain.h (ReplayGain -> limiter -> volume
-# -> pitch hold (dsp_stretch.h, Signalsmith Stretch) -> EQ), src/sdl/dsp_fft.h
+# Compiles the headers-only src/sdl/dsp_chain.h (ReplayGain + pre-amp -> pitch
+# hold (dsp_stretch.h, Signalsmith Stretch) -> EQ -> true-peak limiter
+# (dsp_limiter.h) -> volume), src/sdl/dsp_fft.h
 # (the `fft_spectrum` CPU golden, used on the main thread by src/audio/wasmFft.ts)
 # and src/sdl/dsp_loudness.h (EBU R128 momentary / short-term, main thread,
 # src/audio/loudnessMeter.ts) through the thin C ABI in
@@ -34,7 +35,7 @@ mkdir -p "$OUT_DIR"
 
 # Keep in sync with dsp_wasm_entry.cpp (EMSCRIPTEN_KEEPALIVE) and the DspExports
 # typedefs in dspChainProcessor.js / wasmFft.ts / loudnessMeter.ts.
-EXPORTS='["_scratch_ptr","_scratch_floats","_set_eq_band","_set_replaygain","_request_reset","_process","_set_playback_rate","_configure_stretch","_stretch_engaged","_fft_out_ptr","_fft_lines_ptr","_fft_spectrum","_loudness_reset","_loudness_push","_loudness_momentary","_loudness_short_term"]'
+EXPORTS='["_scratch_ptr","_scratch_floats","_set_eq_band","_set_replaygain","_request_reset","_process","_set_playback_rate","_configure_stretch","_stretch_engaged","_limiter_latency_frames","_fft_out_ptr","_fft_lines_ptr","_fft_spectrum","_loudness_reset","_loudness_push","_loudness_momentary","_loudness_short_term"]'
 
 echo "Compiling dsp_chain.h -> $OUT_DIR/dsp-chain.js"
 em++ \

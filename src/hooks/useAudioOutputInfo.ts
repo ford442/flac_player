@@ -30,7 +30,8 @@ function sameInfo(a: AudioOutputInfo | null, b: AudioOutputInfo | null): boolean
     && a.dspEngine === b.dspEngine
     && a.pitch.by === b.pitch.by
     && a.pitch.unavailable === b.pitch.unavailable
-    && a.pitch.latency === b.pitch.latency;
+    && a.pitch.latency === b.pitch.latency
+    && a.limiterLatency === b.limiterLatency;
   // `loudness` changes every poll; the Settings readout reads it via useLoudness().
 }
 
