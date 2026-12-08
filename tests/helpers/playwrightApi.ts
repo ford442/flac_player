@@ -21,7 +21,7 @@ export const MOCK_TRACKS = [
 ];
 
 /** Mock the library catalog the app syncs on startup (tags and stats are computed locally). */
-export async function mockLibraryApi(page: Page, tracks = MOCK_TRACKS): Promise<void> {
+export async function mockLibraryApi(page: Page, tracks: readonly object[] = MOCK_TRACKS): Promise<void> {
   await page.route('**/api/songs?**', route =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(tracks) })
   );

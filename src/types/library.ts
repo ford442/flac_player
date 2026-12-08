@@ -20,6 +20,8 @@ export interface PlaylistTrack {
   last_played?: string;
   type?: string;
   duration?: number;
+  /** File size in bytes, when the library host reports it. */
+  size?: number;
   play_count?: number;
   tags?: string[];
   created_at?: string;

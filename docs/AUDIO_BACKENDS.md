@@ -7,7 +7,7 @@ Factory entry point: `src/audio/createAudioBackend.ts`.
 ## Quick decision tree
 
 ```
-Need instant playback on large remote FLAC files?
+Need instant playback of remote FLAC files (any size)?
   └─ YES → streaming (default)
 
 Need projectM PCM tap at audio-clock rate (~86 blocks/s)?
@@ -32,7 +32,7 @@ Queue transition mode is configured in **Settings → Queue transitions** (`flac
 
 **Notes**
 
-- **Sample-accurate duration:** `src/utils/audioHeader.ts` probes FLAC `STREAMINFO` / WAV `fmt`+`data` via HTTP Range on the first 64 KiB.
+- **Sample-accurate duration:** FLAC `STREAMINFO` / WAV `fmt`+`data` come from the shared media probe's single ranged head read (first 128 KiB, see [One probe per file](#one-probe-per-file)); `src/utils/audioHeader.ts` only parses the bytes.
 - **Pre-buffering:** The player calls `preloadNext()` ~8 s before track end (or immediately when the queue changes). The queue panel shows **pre-buffering next** while decode/fetch is in progress.
 - **Internal transitions:** When a backend has already started the next track, `onEnded` receives `{ alreadyPlayingNext: true }` so the UI advances the queue index without reloading audio.
 - **Hi-fi paths (worklet ring / WASM-engine play ring):** see [Hi-fi stream seek and gapless](#hi-fi-stream-seek-and-gapless). **Crossfade overlap stays native-streaming + web-audio only**: the hi-fi rings hold one timeline, so crossfade mode is treated as gapless there. Buffered WASM-engine tracks load individually.
@@ -41,7 +41,7 @@ Queue transition mode is configured in **Settings → Queue transitions** (`flac
   - **web-audio:** a file-rate decode goes through the SpeexDSP resampler into an `AudioBuffer` at the context rate (Chromium's `AudioBufferSourceNode` would otherwise resample by linear interpolation). `decodeAudioData` results are already at the context rate.
   - **worklet:** PCM is consumed 1:1 with the context callback rate at 1× (see [Worklet transport and playback rate](#worklet-transport-and-playback-rate) for other speeds). The processor is given the file (or context) rate via `processorOptions`; when the file rate differs from the context's, the SpeexDSP WASM resampler (`resampler.ts`, stateful across stream chunks) converts PCM, with linear interpolation as the load-failure fallback — see [Sample-rate conversion](#sample-rate-conversion). No resampler is created when the context already runs at the file rate. Seek uses the processor's own `this.sampleRate`.
   - **sdl:** PCM is resampled to the shared `AudioContext` rate, then the C++ engine feeds the `sdl-engine` AudioWorklet from its play ring (`play_ring.h`). Speaker DSP and analysis use the shared graph. `_set_audio_data` / `_set_stream_format` return `1` on success; TypeScript rejects the load on `!== 1`. WASM heap is capped at 512 MiB (`MAXIMUM_MEMORY`).
-- **ReplayGain / loudness matching:** Settings → **Loudness (ReplayGain)** (`flac_player_replaygain_mode`, `flac_player_replaygain_limiter`). Applies a dedicated gain stage **before** the master volume fader on streaming, web-audio, and worklet backends. Every backend runs the same `dsp_chain.h` stage (plus the limiter) in WASM — see [Speaker-path DSP](#speaker-path-dsp-eq--replaygain). Client-side tag fetch uses a 64 KiB range request when API metadata is missing. Crossfade overlap may briefly mismatch levels when adjacent tracks have very different tags ([#184](https://github.com/ford442/flac_player/issues/184)).
+- **ReplayGain / loudness matching:** Settings → **Loudness (ReplayGain)** (`flac_player_replaygain_mode`, `flac_player_replaygain_limiter`). Applies a dedicated gain stage **before** the master volume fader on streaming, web-audio, and worklet backends. Every backend runs the same `dsp_chain.h` stage (plus the limiter) in WASM — see [Speaker-path DSP](#speaker-path-dsp-eq--replaygain). The gain comes from the catalog row when it has one; otherwise the tags are read out of the shared probe's head bytes (no extra request) and **only when ReplayGain is on**. A load never waits for them: the track starts at unity gain and the gain is applied when the tags arrive (`PlaybackEngine.enrichReplayGainLater`). Crossfade overlap may briefly mismatch levels when adjacent tracks have very different tags ([#184](https://github.com/ford442/flac_player/issues/184)).
 
 ## Backend reference
 
@@ -49,11 +49,12 @@ Queue transition mode is configured in **Settings → Queue transitions** (`flac
 
 **File:** `src/audio/backends/StreamingAudioPlayer.ts`
 
-**How it works:** Selects one of three paths per URL:
+**How it works:** Selects one of two paths per URL:
 
-1. **Native** — `HTMLAudioElement` + HTTP range (WAV/MP3 or when WASM unavailable)
-2. **Hi-fi stream** — Range → WASM decoder → worklet ring buffer
-3. **Buffered** — Full fetch → worklet decode
+1. **Native** — `HTMLAudioElement` + HTTP range (WAV/MP3/… and every format in a listening room)
+2. **Hi-fi stream** — **every FLAC, whatever its size**: one streaming GET → WASM decoder → worklet ring buffer. Playback starts while the file is still downloading; nothing waits for the whole body. The same download is teed into the offline cache (`createTrackCacheWriter`) when it runs from byte 0 to the end and the file is under the cache cap (`STREAMING_THRESHOLD_BYTES`, 32 MiB), so there is no second request for the bytes. A cached file streams from the Cache API instead.
+
+There is no buffered (whole-file decode) path for remote tracks any more; `buffered` only remains for a local non-FLAC file (#284), which the worklet decodes whole. A seek re-requests the body from the target frame (`Range: bytes=N-`); a connection that drops mid-play (an idle `send_timeout` while paused, a flaky network) is resumed from the next unread byte.
 
 **Use when:**
 - Playing from `storage.noahcohn.com` or any CORS-enabled CDN with `Accept-Ranges`
@@ -65,11 +66,37 @@ Queue transition mode is configured in **Settings → Queue transitions** (`flac
 - You need the worklet PCM tap for projectM (use `worklet` instead)
 - You need offline ArrayBuffer-only sources without a URL
 
-**Gapless API:** `setGaplessSettings()`, `preloadNext({ url, duration? })`, `clearPreload()`.
+**Gapless API:** `setGaplessSettings()`, `preloadNext({ url, duration?, size?, signal? })`, `clearPreload()`.
+
+**Cancellation:** `loadFromURL`, `loadFromURLStreaming`, `loadFromArrayBuffer`, `loadFromBlob` and `preloadNext` take an `AbortSignal`. The engine passes its load token's signal, and `stop()` / the next `load()` aborts it: the old request is hung up (response body cancelled, probe waiter released, `<audio>` element released) and the superseded call rejects with an `AbortError` at once. Backend loads are still serialized, but because the superseded one ends promptly the next track does not queue behind a slow download.
 
 **Listening rooms:** `setNativeOnly(true)` skips path selection and loads every URL (FLAC included) on the native path; `getSyncClock()` exposes that element's `currentTime` / paused / seeking / rate (null on the hi-fi and buffered paths). Rooms are streaming-only for now — see [LISTENING_ROOMS.md](./LISTENING_ROOMS.md).
 
-**Requirements:** Audio host must send `Access-Control-Allow-Origin` and expose `Accept-Ranges` / `Content-Length` (hi-fi seek also accepts a `206` + `Content-Range` answer to a 1-byte Range GET).
+**Requirements:** the audio host must send `Access-Control-Allow-Origin` and answer `Range` requests with `206`. It **should** also send `Access-Control-Expose-Headers: Content-Range, Accept-Ranges` (a change on the host, outside this repo): without it a cross-origin page cannot read either header. The player copes — a `206` status is readable and proves Range support, and the size comes from the catalog row (`size`), else from a `HEAD`'s `Content-Length` — but with the headers exposed it needs no `HEAD` and no catalog size.
+
+#### One probe per file
+
+`src/audio/mediaProbe.ts` — `probeMedia({ url, size? }, signal)` — is the only thing that asks a host about a file before it plays. One `GET Range: bytes=0-131071` yields the size, whether ranges work, the container, sample rate, channels, bit depth, duration, the FLAC `STREAMINFO`/`SEEKTABLE` and the head bytes themselves. Everything that needs to know the file reads this one probe: the engine, `ensureContextForUrl` (context policy), the hi-fi session (header, seek table), ReplayGain, the metadata overlay (`probeTrackMetadata` parses tags from the same bytes) and gapless preload.
+
+- Memoized per URL (the `storage.1ink.us` mirror and the primary host share one entry), bounded and expiring; callers that arrive together share the in-flight request; a failure is not remembered.
+- A caller that aborts only ends its own wait. The request is cancelled when the last waiter leaves.
+- The catalog row's `size` (`CatalogSongSchema.size`) answers the size question without a request. Only a host that hides `Content-Range`, with no catalog size, costs one extra `HEAD`.
+
+A track start therefore costs **at most one probe request plus the media request** (`tests/streamingNetwork.spec.ts`).
+
+#### What the buffered path gave, and what replaces it
+
+In streaming mode every FLAC under `STREAMING_THRESHOLD_BYTES` (32 MiB — in practice most tracks) used to be fetched and decoded whole before the first sample. Auditing what that gave:
+
+| Buffered path | Streaming mode now |
+|---|---|
+| Whole file in memory: instant seek anywhere | Seek re-requests from the target frame (seek table or estimate): one ranged request, exact first sample |
+| Offline cache fill (`getOrFetchTrack`) | Same, from the streaming download's tee (one request instead of two) |
+| Duration from the decode | Exact from `STREAMINFO` in the probe |
+| **Gapless into a successor with a different sample rate or channel count** (the worklet buffer queue resampled it) | **Not preserved on the hi-fi path**: a successor is spliced only with the same channels and rate; otherwise the queue reloads it (a short gap while the next stream opens, the shared graph is not rebuilt, #259). Same-format queues — an album — stay gapless |
+| **Decoded PCM for the scrubber waveform** (`getDecodedPcm`) | **`null` while streaming**; the waveform shows no decoded shape for any streamed track. The library-analysis work is meant to supply the waveform from stored analysis instead |
+
+The last two rows are real behaviour changes for most tracks in the default mode, not edge cases: they are the price of starting playback before the download ends, and are **not worked around here**. Both are follow-ups: a decode-ahead splice that converts rate/channels for a differing successor, and waveform data from library analysis (stored per track) instead of from the playing decode.
 
 ---
 
@@ -169,7 +196,7 @@ gapless     = after the last PCM of A, decode B into the same ring (markSegment 
 
 **Seek** (`flacSeek.ts`, `hifiStreamPipeline.ts`):
 
-1. `openHifiTrack` probes the URL once per track (HEAD; if HEAD omits `Accept-Ranges`, a `bytes=0-0` GET confirms 206) and reads `STREAMINFO` + `SEEKTABLE` with a small Range GET. `STREAMINFO` also gives the exact duration.
+1. `openHifiTrack` calls `probeMedia` (memoized, see [One probe per file](#one-probe-per-file)): `STREAMINFO` + `SEEKTABLE` come from its head bytes, and `STREAMINFO` also gives the exact duration. No separate HEAD, `bytes=0-0` or header request is made.
 2. `locateFrame` picks a byte offset: the last seek point ≤ target, else a constant-bitrate estimate that backs off until the frame found starts at or before the target. A frame is accepted only if the sync code, reserved bits, CRC‑8 and the channel/rate/depth fields match `STREAMINFO`; its coded number gives the frame's first sample.
 3. The decoder is fed a synthetic `fLaC` + `STREAMINFO` prefix, then bytes from that frame; the leading `target − frameStart` frames are dropped. The first sample played is the target sample.
 4. No Range support (or unreadable header): skip-decode from byte 0 (correct, slower).

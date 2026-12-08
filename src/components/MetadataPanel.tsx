@@ -13,6 +13,8 @@ interface TrackInfo {
   duration?: number;
   coverUrl?: string;
   cacheKey?: string;
+  /** File size in bytes from the catalog row (saves the size request). */
+  size?: number;
   generationModel?: string;
   version?: string;
   prompt?: string;
@@ -40,7 +42,7 @@ export const MetadataPanel: React.FC<MetadataPanelProps> = ({
   const localFile = ownsFile(audioUrl, file) ? file : undefined;
   const cacheKey = trackInfo?.cacheKey || (localFile ? `file:${localFile.name}:${localFile.size}:${localFile.lastModified}` : audioUrl ? `url:${audioUrl}` : undefined);
   const { metadata: parsed, artworkUrl, isLoading } = useTrackMetadata(
-    cacheKey ? { cacheKey, url: audioUrl, file: localFile } : null
+    cacheKey ? { cacheKey, url: audioUrl, size: trackInfo?.size, file: localFile } : null
   );
   const tags = parsed?.tags;
   const formatSpecs = parsed?.specs;

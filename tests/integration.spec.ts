@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { mockLibraryApi, stubWasmBackendImports } from './helpers/playwrightApi';
+import { captureAnalysers, positionSeconds, readPeak, seekSlider } from './helpers/playerPage';
 
 /**
  * Layer 2: real FLAC bytes through the real decode path into the real graph.
@@ -60,54 +61,6 @@ async function serveToneFixture(page: Page): Promise<void> {
       body: slice,
     });
   });
-}
-
-/** Capture every AnalyserNode the app creates so tests can read spectrum data. */
-async function captureAnalysers(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const OriginalAudioContext = window.AudioContext;
-    const analysers: AnalyserNode[] = [];
-
-    class TrackedAudioContext extends OriginalAudioContext {
-      createAnalyser(): AnalyserNode {
-        const analyser = super.createAnalyser();
-        analysers.push(analyser);
-        return analyser;
-      }
-    }
-
-    Object.assign(window, {
-      __analyserProbe: {
-        analysers,
-        /** Peak byte magnitude across the most recent analyser's spectrum. */
-        peak() {
-          const analyser = analysers[analysers.length - 1];
-          if (!analyser) return -1;
-          const bins = new Uint8Array(analyser.frequencyBinCount);
-          analyser.getByteFrequencyData(bins);
-          return bins.reduce((max, value) => (value > max ? value : max), 0);
-        },
-      },
-    });
-    Object.defineProperty(window, 'AudioContext', { configurable: true, value: TrackedAudioContext });
-  });
-}
-
-const readPeak = (page: Page) =>
-  page.evaluate(() => (window as unknown as { __analyserProbe: { peak(): number } }).__analyserProbe.peak());
-
-/** The waveform seek bar (a role="slider" div); ShaderGUI may render a second one. */
-const seekSlider = (page: Page) =>
-  page.getByRole('slider', { name: 'Seek position' }).filter({ visible: true }).first();
-
-/**
- * Current playback position in seconds.
- *
- * Read from the seek slider rather than the elapsed-time label: the label is
- * formatted to whole seconds, so it cannot show sub-second progress.
- */
-async function positionSeconds(page: Page): Promise<number> {
-  return Number(await seekSlider(page).getAttribute('aria-valuenow'));
 }
 
 /**

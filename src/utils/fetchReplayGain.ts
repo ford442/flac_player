@@ -1,32 +1,23 @@
-import { parseBuffer } from 'music-metadata';
+import { probeTrackMetadata } from '../audio/mediaProbe';
+import { isAbortError } from './abort';
 import type { ReplayGainTags } from './replayGain';
-import { parseReplayGainFromCommon } from './replayGain';
-
-const TAG_PROBE_BYTES = 65536;
 
 /**
- * Range-fetch the first 64 KiB of a remote audio file and parse ReplayGain tags.
- * Returns undefined when the fetch fails or no tags are present.
+ * ReplayGain tags of a remote audio file, read from the shared probe's head bytes: no
+ * request of their own beyond the one every consumer of the file shares, and never a
+ * whole-file read. Undefined when the file has no tags or cannot be read; an aborted
+ * `signal` rejects with an AbortError.
  */
-export async function fetchReplayGainFromUrl(url: string, signal?: AbortSignal): Promise<ReplayGainTags | undefined> {
+export async function fetchReplayGainFromUrl(
+  url: string,
+  signal?: AbortSignal,
+  size?: number
+): Promise<ReplayGainTags | undefined> {
   try {
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: { Range: `bytes=0-${TAG_PROBE_BYTES - 1}` },
-      signal,
-    });
-    if (!response.ok && response.status !== 206) return undefined;
-
-    const buffer = await response.arrayBuffer();
-    if (buffer.byteLength === 0) return undefined;
-
-    const meta = await parseBuffer(new Uint8Array(buffer), {
-      mimeType: response.headers.get('content-type') ?? undefined,
-    });
-    const tags = parseReplayGainFromCommon(meta.common);
-    if (tags.trackDb === undefined && tags.albumDb === undefined) return undefined;
-    return tags;
-  } catch {
+    const meta = await probeTrackMetadata({ url, size }, signal);
+    return meta?.replayGain;
+  } catch (err) {
+    if (isAbortError(err) || signal?.aborted) throw err;
     return undefined;
   }
 }

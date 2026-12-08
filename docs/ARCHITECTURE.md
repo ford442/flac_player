@@ -105,22 +105,27 @@ Backend-specific playback nodes
 ### Streaming path (default)
 
 ```
-loadFromURL(url) → HTMLAudioElement.src = url
-    ↓
-Browser HTTP range requests (Accept-Ranges on CDN/nginx)
-    ↓
-MediaElementAudioSourceNode → GainNode → AudioContextManager
-    ↓
-Optional 3s crossfade via second <audio> element
+FLAC (any size)                                        other formats / listening rooms
+loadFromURL(url, { size, signal })                     loadFromURL(url, { size, signal })
+    ↓                                                      ↓
+probeMedia: ONE ranged head read (size, format,        HTMLAudioElement.src = url
+  duration, STREAMINFO, tags)                              ↓
+    ↓                                                  Browser HTTP range requests
+one streaming GET → StreamingDecoder → worklet ring    MediaElementAudioSourceNode → GainNode
+  (teed into the offline cache; seek = Range: N-)          ↓
+    ↓                                                  Optional 3s crossfade via second <audio>
+AudioContextManager (shared graph)
 ```
 
-No full-file download before playback starts. Requires CORS + `Accept-Ranges` on the audio host.
+No full-file download before playback starts. Requires CORS and `206` answers to `Range`; the host should also
+send `Access-Control-Expose-Headers: Content-Range, Accept-Ranges` (see [AUDIO_BACKENDS.md](./AUDIO_BACKENDS.md#one-probe-per-file)).
+Loads take an `AbortSignal`: choosing another track hangs up the old download.
 
 ## Four audio backends
 
 | Mode | Module | Load model | Best for |
 |------|--------|------------|----------|
-| `streaming` (default) | `audio/backends/StreamingAudioPlayer.ts` | URL → `<audio>` | Large library, instant start, crossfade |
+| `streaming` (default) | `audio/backends/StreamingAudioPlayer.ts` | FLAC: streaming GET → hi-fi decoder → worklet ring · other: URL → `<audio>` | Large library, instant start, crossfade (native path) |
 | `web-audio` | `audio/backends/WebAudioPlayer.ts` | Full fetch + decode | Simple buffered playback, debugging |
 | `worklet` | `audio/backends/worklet/WorkletAudioPlayer.ts` | Fetch/decode → worklet ring | Low latency, projectM PCM tap, EQ |
 | `sdl` | `audio/backends/Sdl3AudioPlayer.ts` | Range + play ring (large) or full fetch (small) | Experimental WASM output; 512 MiB heap cap |

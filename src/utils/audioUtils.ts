@@ -7,6 +7,22 @@
 export const FAST_STORAGE_HOST = 'storage.1ink.us';
 export const PRIMARY_STORAGE_HOST = 'storage.noahcohn.com';
 
+/**
+ * One key for a file whichever storage host serves it: the fast mirror and the primary host
+ * hold the same files (playback tries the mirror and falls back), so a probe of one answers
+ * for the other.
+ */
+export function canonicalStorageKey(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname !== FAST_STORAGE_HOST) return url;
+    parsed.hostname = PRIMARY_STORAGE_HOST;
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
 /** True when playback will try the DreamHost fast mirror first. */
 export function isFastMirrorEligible(url?: string): boolean {
   if (!url) return false;

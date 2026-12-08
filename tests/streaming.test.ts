@@ -98,12 +98,16 @@ describe('playbackPath', () => {
     expect(describePlaybackPath(strategy).label).toBe('Hi-Fi streaming');
   });
 
-  it('selects buffered for small FLAC in streaming mode', () => {
-    const strategy = selectDecodeStrategy(1024 * 1024, {
-      outputMode: 'streaming',
-      url: 'https://example.com/small.flac',
-    });
-    expect(strategy).toBe('buffered');
+  it('streams every FLAC in streaming mode, whatever its size', () => {
+    for (const size of [1024 * 1024, STREAMING_THRESHOLD_BYTES - 1, null]) {
+      expect(selectDecodeStrategy(size, { outputMode: 'streaming', url: 'https://example.com/small.flac' })).toBe('hifi-stream');
+    }
+  });
+
+  it('still decodes small FLAC whole in the worklet and SDL modes (best seek)', () => {
+    for (const outputMode of ['worklet', 'sdl'] as const) {
+      expect(selectDecodeStrategy(1024 * 1024, { outputMode, url: 'https://example.com/small.flac' })).toBe('buffered');
+    }
   });
 
   it('selects native-stream for non-FLAC', () => {

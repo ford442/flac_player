@@ -19,6 +19,12 @@ export interface PreloadNextOptions {
   duration?: number;
   /** A local successor's file (#284). Backends that cannot use it skip the preload. */
   blob?: Blob;
+  /** Catalog size in bytes: saves the size request. */
+  size?: number;
+  /** Tee the successor's download into the offline cache when it plays (the streaming facade). */
+  cache?: boolean;
+  /** Ends the preload: its requests stop. The engine aborts it when the successor changes. */
+  signal?: AbortSignal;
 }
 
 export interface TrackTransitionEvent {

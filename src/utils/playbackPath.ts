@@ -1,4 +1,7 @@
-/** Byte threshold above which full-file decode is avoided (32 MB). */
+/**
+ * Byte threshold above which full-file decode is avoided (32 MB) in the worklet / SDL modes,
+ * and the largest file the streaming mode keeps in the offline cache while it plays.
+ */
 export const STREAMING_THRESHOLD_BYTES = 32 * 1024 * 1024;
 
 export type DecodeStrategy = 'buffered' | 'hifi-stream' | 'native-stream';
@@ -20,7 +23,11 @@ export function isFlacUrl(url: string): boolean {
 
 /**
  * Choose decode strategy from file size and output mode.
- * Small files use full WASM decode (better seek); large files stream through a bounded PCM ring.
+ *
+ * Streaming mode never downloads a FLAC whole before it plays: every FLAC goes through the
+ * hi-fi stream (one download that plays as it arrives) and everything else through `<audio>`.
+ * The worklet and SDL modes decode small files whole (best seek) and stream large ones
+ * through a bounded PCM ring.
  */
 export function selectDecodeStrategy(
   contentLength: number | null,
@@ -34,10 +41,7 @@ export function selectDecodeStrategy(
   const large = contentLength !== null && contentLength >= STREAMING_THRESHOLD_BYTES;
 
   if (outputMode === 'streaming') {
-    if (isFlacUrl(url)) {
-      return large || forceStream ? 'hifi-stream' : 'buffered';
-    }
-    return 'native-stream';
+    return isFlacUrl(url) ? 'hifi-stream' : 'native-stream';
   }
 
   if (outputMode === 'worklet' || outputMode === 'sdl') {
@@ -53,7 +57,7 @@ export function describePlaybackPath(strategy: DecodeStrategy): PlaybackPathInfo
       return {
         strategy,
         label: 'Hi-Fi streaming',
-        detail: 'WASM FLAC decoder → bounded PCM ring (worklet or the WASM engine). Seek restarts the decoder at the target frame; same-format queue items splice gaplessly.',
+        detail: 'WASM FLAC decoder → bounded PCM ring (worklet or the WASM engine). Plays while the file downloads; seek restarts the decoder at the target frame; same-format queue items splice gaplessly.',
       };
     case 'native-stream':
       return {

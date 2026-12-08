@@ -23,11 +23,24 @@ useLibraryCatalog(filters)            // api/library.ts
   → each item.url is already an absolute https:// URL (set by the backend)
   → resolveTrackUrl(url, id): the only resolver; relative → API_BASE_URL + path
 
-engine.load(track)                    // player/PlaybackEngine.ts
+engine.load(track)                    // player/PlaybackEngine.ts; every call below gets loadAbort.signal
   → backend from createAudioBackend(outputMode), built once per output mode
-  → streaming: loadFromURL(track.url) → HTMLAudioElement.src (range requests)
-  → buffered backends: fetchTrackBytes(url) → arrayBuffer() → decode  ← 404s surface here
+  → streaming, FLAC (any size): probeMedia(url, size?) → ONE ranged head read (audio/mediaProbe.ts)
+      → one streaming GET from byte 0 → hi-fi decoder → worklet ring; teed into the offline cache  ← 404s surface here
+  → streaming, other formats: loadFromURL(track.url) → HTMLAudioElement.src (range requests)
+  → buffered backends (web-audio, worklet/sdl small files): fetchTrackBytes(url) → arrayBuffer() → decode  ← 404s surface here
 ```
+
+**One probe, one signal.** `probeMedia({url, size?}, signal)` (`src/audio/mediaProbe.ts`) is the only thing that
+asks a host about a file: size, range support, container, rate/channels/bit depth/duration, FLAC STREAMINFO +
+SEEKTABLE and the head bytes (tags and ReplayGain parse from those bytes). It is memoized per URL (mirror and
+primary share a key), in-flight calls are shared, and a caller that aborts only leaves — the request is
+cancelled when the last waiter goes. Never add a `HEAD`, `bytes=0-0` or header fetch beside it. Range support is
+read from the `206` status and the size from the catalog `size`, else a `HEAD` `Content-Length`, because the host
+does not send `Access-Control-Expose-Headers: Content-Range, Accept-Ranges` (a host-side fix). Every backend load
+(`loadFromURL`, `loadFromURLStreaming`, `loadFromArrayBuffer`, `loadFromBlob`) and `preloadNext` takes an
+`AbortSignal`; `stop()` and the next `load()` abort the old one, which rejects with `AbortError` promptly.
+ReplayGain never blocks a load: no probe when the mode is `off`, otherwise the gain applies when the tags arrive.
 
 `track.url` is always set by the backend. If you see a 404:
 1. Open Network tab — note the exact URL that 404s
@@ -51,9 +64,14 @@ Four backends via `src/audio/createAudioBackend.ts`. See `docs/AUDIO_BACKENDS.md
 
 **Streaming (default):**
 ```
-track.url → HTMLAudioElement → MediaElementSource → AudioContextManager → speakers
-(crossfade uses a second <audio> element; no full-file download)
+FLAC (any size): probeMedia → one GET → StreamingDecoder (WASM) → worklet ring → AudioContextManager → speakers
+                 (plays while downloading; the same bytes are teed into trackCache; seek = Range: bytes=N-)
+other formats:   track.url → HTMLAudioElement → MediaElementSource → AudioContextManager → speakers
+                 (crossfade uses a second <audio> element; no full-file download)
 ```
+FLAC in streaming mode never takes the whole-file path, so `getDecodedPcm()` is null (no scrubber waveform from
+the decode) and a successor with a different rate/channel count is reloaded, not spliced — see "What the buffered
+path gave" in `docs/AUDIO_BACKENDS.md`.
 
 Speaker DSP for every backend, `sdl` included (ReplayGain → limiter → volume → pitch hold → EQ) is
 the `dsp-chain` AudioWorklet running `src/sdl/dsp_chain.h` as WASM. `EQChain` / `ReplayGainNode` are
@@ -87,7 +105,7 @@ fetch(url) → ArrayBuffer → audio/flacDecoder / audio/audioDecoder → AudioB
            → backend-specific nodes → AudioContextManager → speakers
 ```
 
-No `<audio>` element for buffered modes. Streaming uses `<audio>` exclusively.
+No `<audio>` element for buffered modes. Streaming uses `<audio>` only for non-FLAC files and in listening rooms.
 
 Worklet backend exposes `setPCMCallback()` for projectM PCM (`createProjectMPCMFeed` in `projectMBridge.ts`).
 

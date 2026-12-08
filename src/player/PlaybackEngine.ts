@@ -20,7 +20,9 @@ import type { ReplayGainSettings } from '../utils/replayGain';
 import { DEFAULT_GAPLESS_MODE, DEFAULT_CROSSFADE_MS } from '../types/gapless';
 import { DEFAULT_REPLAYGAIN_MODE } from '../utils/replayGain';
 import { selectDecodeStrategy } from '../utils/playbackPath';
+import { abortError, isAbortError } from '../utils/abort';
 import { applyReplayGainToPlayer } from '../hooks/useReplayGainApplication';
+import { hasReplayGainMetadata } from '../utils/replayGain';
 import { isLibraryTrack, trackSource } from '../types/track';
 import {
   addTrackToQueue,
@@ -98,10 +100,14 @@ export interface EngineDeps {
   candidateUrls(url: string): string[];
   /** Whole-file bytes, offline cache first. */
   fetchTrackBytes(url: string, signal: AbortSignal): Promise<ArrayBuffer>;
-  probeContentLength(url: string, signal: AbortSignal): Promise<number | null>;
+  /** File size, from the shared probe (no request when the caller passes the catalog's `size`). */
+  probeContentLength(url: string, signal: AbortSignal, knownSize?: number): Promise<number | null>;
   recordPlay(trackId: string): void;
-  /** Fill in ReplayGain fields the catalog lacks (reads the file's tags). */
-  enrichReplayGain(track: PlaylistTrack): Promise<PlaylistTrack>;
+  /**
+   * Fill in ReplayGain fields the catalog lacks (reads the file's tags through the shared
+   * probe). Only called when ReplayGain is on; a load never waits for it.
+   */
+  enrichReplayGain(track: PlaylistTrack, signal?: AbortSignal): Promise<PlaylistTrack>;
   /** Build a `local` track from a dropped or picked file. */
   readLocalFile(file: File): Promise<PlaylistTrack>;
   /** The `File` behind a `local` track: a dropped file, or one reopened from a granted folder (#284). */
@@ -132,13 +138,9 @@ interface QueueEntry {
   track: PlaylistTrack;
 }
 
-function abortError(): DOMException {
-  return new DOMException('Superseded by a newer load', 'AbortError');
-}
+const superseded = () => abortError('Superseded by a newer load');
 
-export function isAbortError(err: unknown): boolean {
-  return err instanceof DOMException && err.name === 'AbortError';
-}
+export { isAbortError };
 
 function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
@@ -155,6 +157,16 @@ function sameGapless(a: GaplessSettings, b: GaplessSettings): boolean {
 
 function sameReplayGain(a: ReplayGainSettings, b: ReplayGainSettings): boolean {
   return a.mode === b.mode && a.limiterEnabled === b.limiterEnabled;
+}
+
+/** Only the ReplayGain fields of a track (what an enrichment adds). */
+function replayGainFieldsOf(track: PlaylistTrack): Partial<PlaylistTrack> {
+  const fields: Partial<PlaylistTrack> = {};
+  if (track.replaygain_track_db !== undefined) fields.replaygain_track_db = track.replaygain_track_db;
+  if (track.replaygain_album_db !== undefined) fields.replaygain_album_db = track.replaygain_album_db;
+  if (track.replaygain_track_peak !== undefined) fields.replaygain_track_peak = track.replaygain_track_peak;
+  if (track.replaygain_album_peak !== undefined) fields.replaygain_album_peak = track.replaygain_album_peak;
+  return fields;
 }
 
 export class PlaybackEngine {
@@ -183,6 +195,8 @@ export class PlaybackEngine {
   private audio: EngineAudioSettings = DEFAULT_ENGINE_AUDIO;
   private syncMode: ListeningSyncMode = 'off';
   private preloaded: QueueEntry | null = null;
+  /** Ends the in-flight preload requests when the successor changes or playback stops. */
+  private preloadAbort: AbortController | null = null;
   private pendingLocalFiles: File[] = [];
   private restoreVolume = 1;
 
@@ -308,7 +322,7 @@ export class PlaybackEngine {
     const backend = this.backend;
     this.backend = null;
     this.backendMode = null;
-    this.preloaded = null;
+    this.clearPreloaded();
     this.detachFeed?.();
     this.detachFeed = null;
     if (!backend) return;
@@ -362,18 +376,17 @@ export class PlaybackEngine {
   /** The backend already plays the preloaded successor (gapless / crossfade): move the cursor only. */
   private advanceToNextInPlace(): void {
     const next = this.nextInQueue();
+    // The successor is playing now: forget its preload without cutting its requests.
     this.preloaded = null;
+    this.preloadAbort = null;
     if (!next) return;
     const duration = next.track.duration ?? 0;
     this.sample = { position: 0, duration, playing: true, at: this.deps.now() };
     patchTransport(this.store, { currentTrack: next.track, duration });
     patchQueue(this.store, { currentIndex: next.index });
     this.deps.onTrackChange();
-    void this.deps.enrichReplayGain(next.track).catch(() => next.track).then((enriched) => {
-      if (this.store.getState().transport.currentTrack !== next.track) return;
-      if (enriched !== next.track) patchTransport(this.store, { currentTrack: enriched });
-      this.applyReplayGain(enriched);
-    });
+    this.applyReplayGain(next.track);
+    this.enrichReplayGainLater(next.track);
     this.trackStarted(next.track, false);
     this.publishClock(true);
   }
@@ -421,12 +434,12 @@ export class PlaybackEngine {
       this.assertCurrent(token);
       if (!backend) throw new Error('No audio output is available');
 
-      const enriched = await this.deps.enrichReplayGain(track).catch(() => track);
-      this.assertCurrent(token);
-      if (enriched !== track) patchTransport(this.store, { currentTrack: enriched });
-      this.applyReplayGain(enriched);
+      // The catalog's gain applies at once. Tags it lacks are read in the background
+      // (only when ReplayGain is on) and applied when they arrive; nothing waits for them.
+      this.applyReplayGain(track);
+      this.enrichReplayGainLater(track, signal);
 
-      await this.exclusive(token, () => this.loadIntoBackend(backend, enriched, signal));
+      await this.exclusive(token, () => this.loadIntoBackend(backend, track, signal));
       this.assertCurrent(token);
 
       const position = startAt ?? (restorePosition ? this.deps.readSavedPosition(track.id) : null);
@@ -454,7 +467,7 @@ export class PlaybackEngine {
         this.setStatus('playing');
       }
       this.assertCurrent(token);
-      if (!silent) this.trackStarted(enriched, true);
+      if (!silent) this.trackStarted(this.currentTrackOr(track), true);
       this.preloadNext();
       return true;
     } catch (err) {
@@ -474,7 +487,7 @@ export class PlaybackEngine {
   }
 
   private assertCurrent(token: number): void {
-    if (token !== this.loadToken) throw abortError();
+    if (token !== this.loadToken) throw superseded();
   }
 
   /** Run backend loads one at a time; a load superseded while queued never starts. */
@@ -490,17 +503,18 @@ export class PlaybackEngine {
   private async loadIntoBackend(backend: ConfigurableAudioBackend, track: PlaylistTrack, signal: AbortSignal): Promise<void> {
     const mode = this.backendMode;
     const expectedDuration = track.duration && track.duration > 0 ? track.duration : undefined;
+    const size = track.size && track.size > 0 ? track.size : undefined;
     if (trackSource(track) === 'local') {
       // One entry for dropped files and folder tracks (#284): the backend reads the Blob
       // through the same hi-fi range reader as HTTP, so seek never loads the whole file.
       const file = await this.deps.resolveLocalFile(track);
-      if (signal.aborted) throw abortError();
+      if (signal.aborted) throw superseded();
       if (backend.loadFromBlob) {
-        await backend.loadFromBlob(file, { key: track.url, name: file.name, expectedDuration });
+        await backend.loadFromBlob(file, { key: track.url, name: file.name, expectedDuration, signal });
       } else if (mode === 'streaming') {
         throw new Error('Streaming mode does not support local files. Switch to a buffered audio mode.');
       } else {
-        await backend.loadFromArrayBuffer(await file.arrayBuffer(), file.name);
+        await backend.loadFromArrayBuffer(await file.arrayBuffer(), file.name, { signal });
       }
       return;
     }
@@ -510,26 +524,49 @@ export class PlaybackEngine {
     for (const url of candidates) {
       try {
         if (mode === 'streaming' && backend.loadFromURL) {
-          await backend.loadFromURL(url, { expectedDuration });
+          await backend.loadFromURL(url, { expectedDuration, size, signal });
         } else if (mode === 'worklet' || mode === 'sdl') {
-          const contentLength = await this.deps.probeContentLength(url, signal);
+          // The catalog's size answers the strategy question without a request.
+          const contentLength = size ?? await this.deps.probeContentLength(url, signal);
           const strategy = selectDecodeStrategy(contentLength, { outputMode: mode, url });
           if (strategy === 'hifi-stream' && backend.loadFromURLStreaming) {
-            await backend.loadFromURLStreaming(url, { expectedDuration });
+            await backend.loadFromURLStreaming(url, { expectedDuration, size, signal });
           } else {
-            await backend.loadFromArrayBuffer(await this.deps.fetchTrackBytes(url, signal));
+            await backend.loadFromArrayBuffer(await this.deps.fetchTrackBytes(url, signal), undefined, { signal });
           }
         } else {
-          await backend.loadFromArrayBuffer(await this.deps.fetchTrackBytes(url, signal));
+          await backend.loadFromArrayBuffer(await this.deps.fetchTrackBytes(url, signal), undefined, { signal });
         }
         return;
       } catch (err) {
-        if (signal.aborted || isAbortError(err)) throw abortError();
+        if (signal.aborted || isAbortError(err)) throw superseded();
         lastError = err;
       }
     }
     const message = `Failed to load audio from any source: ${candidates.join(', ')}`;
     throw new Error(lastError instanceof Error && lastError.message ? `${message} (${lastError.message})` : message);
+  }
+
+  /** The track now in the store (it may carry ReplayGain tags read after the load began), else `track`. */
+  private currentTrackOr(track: PlaylistTrack): PlaylistTrack {
+    const current = this.store.getState().transport.currentTrack;
+    return current && current.id === track.id ? current : track;
+  }
+
+  /**
+   * Read the ReplayGain tags the catalog lacks and apply them when they arrive. Only when
+   * ReplayGain is on: with it off the gain is unity and no request is made.
+   */
+  private enrichReplayGainLater(track: PlaylistTrack, signal: AbortSignal | undefined = this.loadAbort?.signal): void {
+    if (this.audio.replayGain.mode === 'off' || hasReplayGainMetadata(track)) return;
+    void this.deps.enrichReplayGain(track, signal).then((enriched) => {
+      if (signal?.aborted) return;
+      const current = this.store.getState().transport.currentTrack;
+      if (!current || current.id !== track.id || hasReplayGainMetadata(current)) return;
+      if (!hasReplayGainMetadata(enriched)) return;
+      patchTransport(this.store, { currentTrack: { ...current, ...replayGainFieldsOf(enriched) } });
+      this.applyReplayGain();
+    }, () => { /* no tags: the track plays at unity gain */ });
   }
 
   private async startBackend(backend: ConfigurableAudioBackend): Promise<PlayResult> {
@@ -619,7 +656,7 @@ export class PlaybackEngine {
   stop(): void {
     this.cancelLoad();
     this.backend?.stop();
-    this.preloaded = null;
+    this.clearPreloaded();
     this.sample = { position: 0, duration: this.sample.duration, playing: false, at: this.deps.now() };
     this.forceStatus('idle', { loadingTrackId: undefined });
     this.publishClock(true);
@@ -843,20 +880,31 @@ export class PlaybackEngine {
     const usable = next;
     if (!usable) {
       if (this.preloaded) backend.clearPreload?.();
-      this.preloaded = null;
+      this.clearPreloaded();
       return;
     }
     if (this.preloaded?.index === usable.index && this.preloaded.track.url === usable.track.url) return;
+    this.clearPreloaded();
     this.preloaded = usable;
+    const abort = new AbortController();
+    this.preloadAbort = abort;
     if (trackSource(usable.track) === 'local') {
       // Gapless into a local track: hand the backend its file (#284).
       void this.deps.resolveLocalFile(usable.track).then((blob) => {
-        if (this.preloaded !== usable || this.backend !== backend) return;
-        backend.preloadNext?.({ url: usable.track.url, duration: usable.track.duration, blob });
+        if (this.preloaded !== usable || this.backend !== backend || abort.signal.aborted) return;
+        backend.preloadNext?.({ url: usable.track.url, duration: usable.track.duration, blob, signal: abort.signal });
       }, () => { /* the track reports why when it is played */ });
       return;
     }
-    backend.preloadNext?.({ url: usable.track.url, duration: usable.track.duration });
+    const size = usable.track.size && usable.track.size > 0 ? usable.track.size : undefined;
+    backend.preloadNext?.({ url: usable.track.url, duration: usable.track.duration, size, signal: abort.signal });
+  }
+
+  /** Forget the preloaded successor and end its requests. */
+  private clearPreloaded(): void {
+    this.preloaded = null;
+    this.preloadAbort?.abort();
+    this.preloadAbort = null;
   }
 
   /** Apply catalog edits (rating, tags…) to the loaded track and its queue entries. */
@@ -905,10 +953,15 @@ export class PlaybackEngine {
     }
     if (!sameGapless(next.gapless, prev.gapless)) {
       backend?.setGaplessSettings?.(next.gapless);
-      if (!isGaplessActive(next.gapless)) this.preloaded = null;
+      if (!isGaplessActive(next.gapless)) this.clearPreloaded();
       this.preloadNext();
     }
-    if (!sameReplayGain(next.replayGain, prev.replayGain)) this.applyReplayGain();
+    if (!sameReplayGain(next.replayGain, prev.replayGain)) {
+      this.applyReplayGain();
+      // Turned on mid-track: read the tags the catalog lacks now.
+      const current = this.store.getState().transport.currentTrack;
+      if (current && hasLoadedTrack(this.store.getState().transport.status)) this.enrichReplayGainLater(current);
+    }
   }
 
   private setBackendRate(rate: number): void {

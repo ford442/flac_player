@@ -9,10 +9,11 @@ import { ensureContextForBlob, ensureContextForBuffer, ensureContextForUrl } fro
 import { createStreamResampler, resampleInterleaved, type StreamResampler } from '../../resampler';
 import { HifiStreamSession, isFlacBlob, type HifiTrackSource } from '../../hifiStreamPipeline';
 import { getOrFetchTrack } from '../../../storage/trackCache';
+import { isAbortError, throwIfAborted } from '../../../utils/abort';
 import type { PlaybackPathInfo } from '../../../utils/playbackPath';
 import { debug } from '../../../utils/debug';
 import { describePlaybackPath } from '../../../utils/playbackPath';
-import type { AudioBackendCapabilities, AudioPlaybackState, BlobLoadOptions, DecodedPcmView } from '../../../types/audio';
+import type { AudioBackendCapabilities, AudioPlaybackState, BackendLoadOptions, BlobLoadOptions, DecodedPcmView, UrlLoadOptions } from '../../../types/audio';
 import {
   DEFAULT_CROSSFADE_MS,
   DEFAULT_GAPLESS_MODE,
@@ -230,22 +231,26 @@ export class WorkletAudioPlayer extends BaseAudioBackend {
 
   preloadNext(options: PreloadNextOptions | string): void {
     if (!isGaplessActive(this.gaplessSettings)) return;
-    const { url, duration, blob } = typeof options === 'string' ? { url: options, duration: undefined, blob: undefined } : options;
-    this.lastPreloadRequest = { url, expectedDuration: duration, blob };
+    const { url, duration, blob, size, cache, signal } = typeof options === 'string'
+      ? { url: options, duration: undefined, blob: undefined, size: undefined, cache: undefined, signal: undefined }
+      : options;
+    const source: HifiTrackSource = { url, expectedDuration: duration, blob, size, cache };
+    this.lastPreloadRequest = source;
     if (this.playbackPath?.strategy === 'hifi-stream') {
       // Decode-ahead happens in the session once the current decode finishes.
-      this.nextSource = { url, expectedDuration: duration, blob };
-      this.session?.setNext(this.nextSource);
+      this.nextSource = source;
+      this.session?.setNext(source, signal);
       return;
     }
     this.preloadAbort?.abort();
     const controller = new AbortController();
     this.preloadAbort = controller;
+    signal?.addEventListener('abort', () => controller.abort(), { once: true });
     this.setPrebuffering(true);
 
     void (async () => {
       try {
-        const arrayBuffer = blob ? await blob.arrayBuffer() : await (await getOrFetchTrack(url)).arrayBuffer();
+        const arrayBuffer = blob ? await blob.arrayBuffer() : await (await getOrFetchTrack(url, controller.signal)).arrayBuffer();
         if (controller.signal.aborted) return;
         if (!this.audioContext) await this.ensureWorkletGraph();
         const decoded = await decodeAudio(arrayBuffer, this.audioContext!, undefined);
@@ -370,14 +375,18 @@ export class WorkletAudioPlayer extends BaseAudioBackend {
     };
   }
 
-  async loadAudio(arrayBuffer: ArrayBuffer, filename?: string): Promise<void> {
+  async loadAudio(arrayBuffer: ArrayBuffer, filename?: string, options: BackendLoadOptions = {}): Promise<void> {
+    const { signal } = options;
+    throwIfAborted(signal);
     if (!this.workletSupported) {
       this.workletUnavailable = true;
       throw new Error('The Worklet output needs AudioWorklet (a secure context). Switch to Streaming or Web Audio output.');
     }
     await ensureContextForBuffer(this.contextManager, arrayBuffer);
+    throwIfAborted(signal);
     const audioContext = await this.ensureWorkletGraph();
     if (!audioContext) throw new Error('AudioWorklet context failed to initialize');
+    throwIfAborted(signal);
 
     this.notifyStateChange();
 
@@ -386,11 +395,14 @@ export class WorkletAudioPlayer extends BaseAudioBackend {
       this.clearPreload();
 
       const decodedData = await decodeAudio(arrayBuffer, audioContext, filename);
+      // A newer load or stop() superseded this decode: leave its state alone.
+      throwIfAborted(signal);
       await this.contextManager.ensureForTrack({
         sampleRate: decodedData.sampleRate,
         channels: decodedData.channels,
       });
       await this.ensureWorkletGraph(decodedData.sampleRate, decodedData.channels);
+      throwIfAborted(signal);
 
       this.channels = decodedData.channels;
       this.fileSampleRate = decodedData.sampleRate;
@@ -415,14 +427,14 @@ export class WorkletAudioPlayer extends BaseAudioBackend {
 
       this.notifyStateChange();
     } catch (error) {
-      console.error('[AudioWorkletPlayer] Error loading audio:', error);
+      if (!isAbortError(error)) console.error('[AudioWorkletPlayer] Error loading audio:', error);
       throw error;
     }
   }
 
-  loadFromArrayBuffer(arrayBuffer: ArrayBuffer, filename?: string): Promise<void> {
+  loadFromArrayBuffer(arrayBuffer: ArrayBuffer, filename?: string, options?: BackendLoadOptions): Promise<void> {
     this.playbackPath = describePlaybackPath('buffered');
-    return this.loadAudio(arrayBuffer, filename);
+    return this.loadAudio(arrayBuffer, filename, options);
   }
 
   getPlaybackPath(): PlaybackPathInfo | null {
@@ -436,14 +448,17 @@ export class WorkletAudioPlayer extends BaseAudioBackend {
    */
   async loadFromURLStreaming(
     url: string,
-    options: {
-      expectedDuration?: number;
+    options: UrlLoadOptions & {
       cachedResponse?: Response;
+      /** Tee the download into the offline cache while it plays (remote files only). */
+      cache?: boolean;
       /** A local file (#284); `url` is then only its identity key. */
       blob?: Blob;
       onProgress?: (loaded: number, total: number | null) => void;
     } = {}
   ): Promise<void> {
+    const { signal } = options;
+    throwIfAborted(signal);
     if (!this.workletSupported) {
       this.workletUnavailable = true;
       throw new Error('The Worklet output needs AudioWorklet (a secure context). Switch to Streaming or Web Audio output.');
@@ -452,8 +467,10 @@ export class WorkletAudioPlayer extends BaseAudioBackend {
     this.playbackPath = describePlaybackPath('hifi-stream');
     this.adoptPreloadForStream(url);
     if (options.blob) await ensureContextForBlob(this.contextManager, options.blob);
-    else await ensureContextForUrl(this.contextManager, url);
+    else await ensureContextForUrl(this.contextManager, url, signal, options.size);
+    throwIfAborted(signal);
     await this.ensureWorkletGraph();
+    throwIfAborted(signal);
 
     this.cancelStream();
     this.stopNode();
@@ -465,12 +482,13 @@ export class WorkletAudioPlayer extends BaseAudioBackend {
         this.channels = channels;
         this.fileSampleRate = sampleRate;
         await this.startStreaming(channels, sampleRate);
-        this.duration = (await session.audibleDuration) ?? options.expectedDuration ?? 0;
+        const audible = (await session.audibleDuration) ?? options.expectedDuration ?? 0;
+        if (this.session === session) this.duration = audible;
       },
-      pushPcm: async (pcm, signal) => {
+      pushPcm: async (pcm, runSignal) => {
         // Backpressure: hold the decoder while paused or while the ring is near full.
-        await this.streamFeeder?.waitForSpace(pcm.length, signal);
-        if (!signal.aborted && this.session === session) this.appendChunk(pcm);
+        await this.streamFeeder?.waitForSpace(pcm.length, runSignal);
+        if (!runSignal.aborted && this.session === session) this.appendChunk(pcm);
       },
       onSplice: ({ duration }) => {
         // Same rate on both sides: the resampler keeps running across the join
@@ -494,20 +512,36 @@ export class WorkletAudioPlayer extends BaseAudioBackend {
     try {
       await Promise.race([
         session.load(
-          { url, cachedResponse: options.cachedResponse, blob: options.blob, expectedDuration: options.expectedDuration },
-          { onProgress: (p) => options.onProgress?.(p.loaded, p.total) }
+          {
+            url,
+            cachedResponse: options.cachedResponse,
+            blob: options.blob,
+            expectedDuration: options.expectedDuration,
+            size: options.size,
+            cache: options.cache,
+          },
+          { onProgress: (p) => options.onProgress?.(p.loaded, p.total), signal }
         ),
         timeout,
       ]);
+    } catch (err) {
+      // Superseded while loading: drop the half-started stream so nothing keeps downloading.
+      if (isAbortError(err) && this.session === session) {
+        this.cancelStream();
+        this.stopNode();
+        this.isPlaying = false;
+        this.isStreaming = false;
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }
   }
 
   /** Local file (#284): FLAC streams from the Blob through the hi-fi session; WAV decodes whole. */
-  async loadFromBlob(blob: Blob, { key, name, expectedDuration }: BlobLoadOptions): Promise<void> {
-    if (await isFlacBlob(blob, name)) return this.loadFromURLStreaming(key, { blob, expectedDuration });
-    return this.loadFromArrayBuffer(await blob.arrayBuffer(), name);
+  async loadFromBlob(blob: Blob, { key, name, expectedDuration, signal }: BlobLoadOptions): Promise<void> {
+    if (await isFlacBlob(blob, name)) return this.loadFromURLStreaming(key, { blob, expectedDuration, signal });
+    return this.loadFromArrayBuffer(await blob.arrayBuffer(), name, { signal });
   }
 
   /** A buffered preload requested before this stream load becomes the session's successor. */
@@ -526,7 +560,11 @@ export class WorkletAudioPlayer extends BaseAudioBackend {
     if (this.nextSource?.url === url) this.nextSource = null;
   }
 
+  /** Bumped whenever a stream is torn down, so a `startStreaming` still awaiting can tell it was superseded. */
+  private streamGen = 0;
+
   private cancelStream(): void {
+    this.streamGen++;
     this.streamFeeder?.release();
     this.session?.cancel();
     this.session = null;
@@ -541,7 +579,11 @@ export class WorkletAudioPlayer extends BaseAudioBackend {
   // ---------------------------------------------------------------------------
 
   async startStreaming(channels: number, sampleRate: number): Promise<void> {
+    // A load that is aborted while this awaits may be followed at once by the next load, which
+    // builds its own node and feeder: a superseded start must not touch either.
+    const gen = this.streamGen;
     await this.ensureWorkletGraph(sampleRate, channels);
+    if (gen !== this.streamGen) return;
 
     // Tear down playback nodes only — do not abort an in-flight stream pipeline.
     this.stopNode();
@@ -551,9 +593,15 @@ export class WorkletAudioPlayer extends BaseAudioBackend {
     this.fileSampleRate = sampleRate;
     this.sampleRate = this.audioContext?.sampleRate ?? sampleRate;
     this.streamResampler?.destroy();
-    this.streamResampler = this.sampleRate !== sampleRate
+    this.streamResampler = null;
+    const resampler = this.sampleRate !== sampleRate
       ? await createStreamResampler(channels, sampleRate, this.sampleRate)
       : null;
+    if (gen !== this.streamGen) {
+      resampler?.destroy();
+      return;
+    }
+    this.streamResampler = resampler;
     if (this.streamResampler) {
       debug.log('AudioWorkletPlayer', `Resampling ${sampleRate} → ${this.sampleRate} Hz (${this.streamResampler.kind})`);
     }
@@ -566,6 +614,7 @@ export class WorkletAudioPlayer extends BaseAudioBackend {
     this.splicedDurations = [];
 
     await this.contextManager.resume();
+    if (gen !== this.streamGen) return;
 
     this.createFlacNode(this.audioContext!, {
       sampleRate: this.sampleRate,

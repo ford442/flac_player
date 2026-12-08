@@ -12,11 +12,12 @@ import { AudioContextManager, isAudioContextSinkSupported, sharedAudioContextMan
 import { createStreamResampler, resampleInterleaved, type StreamResampler } from '../resampler';
 import { WASM_ASSETS, loadWasmScript } from '../wasmLoader';
 import { SDL_ENGINE_PROCESSOR_NAME, type SdlEngineOptions } from '../worklets/sdlEngineMessages';
-import type { AudioBackendCapabilities, AudioPlaybackState, BlobLoadOptions, DecodedPcmView } from '../../types/audio';
+import type { AudioBackendCapabilities, AudioPlaybackState, BackendLoadOptions, BlobLoadOptions, DecodedPcmView, UrlLoadOptions } from '../../types/audio';
 import { isGaplessActive, DEFAULT_CROSSFADE_MS, DEFAULT_GAPLESS_MODE, type GaplessSettings, type PreloadNextOptions } from '../../types/gapless';
 import { BaseAudioBackend } from './BaseAudioBackend';
 import { HifiStreamSession, isFlacBlob, type HifiTrackSource } from '../hifiStreamPipeline';
 import { describePlaybackPath, type PlaybackPathInfo } from '../../utils/playbackPath';
+import { isAbortError, throwIfAborted } from '../../utils/abort';
 import { playRingShouldPause } from '../playRingBackpressure';
 
 /** Static same-origin processor module (emitted as an asset by webpack / served by Vite). */
@@ -323,8 +324,11 @@ export class Sdl3AudioPlayer extends BaseAudioBackend {
     return this.module;
   }
 
-  async loadAudio(arrayBuffer: ArrayBuffer, filename?: string): Promise<void> {
+  async loadAudio(arrayBuffer: ArrayBuffer, filename?: string, options: BackendLoadOptions = {}): Promise<void> {
+    const { signal } = options;
+    throwIfAborted(signal);
     await this.initialize();
+    throwIfAborted(signal);
     const module = this.requireEngine();
     this.stop();
     const token = this.loadToken;
@@ -334,8 +338,10 @@ export class Sdl3AudioPlayer extends BaseAudioBackend {
     this.notifyStateChange();
 
     const result = await decodeAudio(arrayBuffer, undefined, filename);
+    throwIfAborted(signal);
     const { channels, sampleRate } = result;
     await this.contextManager.ensureForTrack({ sampleRate, channels });
+    throwIfAborted(signal);
     const ctx = this.contextManager.getContext();
     const rate = ctx.sampleRate;
     // Speex to the context rate; the processor then copies frames 1:1.
@@ -362,21 +368,25 @@ export class Sdl3AudioPlayer extends BaseAudioBackend {
     this.notifyStateChange();
   }
 
-  loadFromArrayBuffer(arrayBuffer: ArrayBuffer, filename?: string): Promise<void> {
-    return this.loadAudio(arrayBuffer, filename);
+  loadFromArrayBuffer(arrayBuffer: ArrayBuffer, filename?: string, options?: BackendLoadOptions): Promise<void> {
+    return this.loadAudio(arrayBuffer, filename, options);
   }
 
   async loadFromURLStreaming(
     url: string,
-    options: {
-      expectedDuration?: number;
+    options: UrlLoadOptions & {
       cachedResponse?: Response;
+      /** Tee the download into the offline cache while it plays (remote files only). */
+      cache?: boolean;
       /** A local file (#284); `url` is then only its identity key. */
       blob?: Blob;
       onProgress?: (loaded: number, total: number | null) => void;
     } = {}
   ): Promise<void> {
+    const { signal } = options;
+    throwIfAborted(signal);
     await this.initialize();
+    throwIfAborted(signal);
     const module = this.requireEngine();
     this.stop();
     this.isStreaming = true;
@@ -437,20 +447,31 @@ export class Sdl3AudioPlayer extends BaseAudioBackend {
     try {
       await Promise.race([
         session.load(
-          { url, cachedResponse: options.cachedResponse, blob: options.blob, expectedDuration: options.expectedDuration },
-          { onProgress: (p) => options.onProgress?.(p.loaded, p.total) }
+          {
+            url,
+            cachedResponse: options.cachedResponse,
+            blob: options.blob,
+            expectedDuration: options.expectedDuration,
+            size: options.size,
+            cache: options.cache,
+          },
+          { onProgress: (p) => options.onProgress?.(p.loaded, p.total), signal }
         ),
         timeout,
       ]);
+    } catch (err) {
+      // Superseded while loading: drop the half-started stream so nothing keeps downloading.
+      if (isAbortError(err) && this.session === session) this.stop();
+      throw err;
     } finally {
       clearTimeout(timer);
     }
   }
 
   /** Local file (#284): FLAC streams from the Blob through the hi-fi session; WAV decodes whole. */
-  async loadFromBlob(blob: Blob, { key, name, expectedDuration }: BlobLoadOptions): Promise<void> {
-    if (await isFlacBlob(blob, name)) return this.loadFromURLStreaming(key, { blob, expectedDuration });
-    return this.loadFromArrayBuffer(await blob.arrayBuffer(), name);
+  async loadFromBlob(blob: Blob, { key, name, expectedDuration, signal }: BlobLoadOptions): Promise<void> {
+    if (await isFlacBlob(blob, name)) return this.loadFromURLStreaming(key, { blob, expectedDuration, signal });
+    return this.loadFromArrayBuffer(await blob.arrayBuffer(), name, { signal });
   }
 
   /** Push the resampler's filter tail, then tell the processor no more PCM is coming. */
@@ -477,9 +498,11 @@ export class Sdl3AudioPlayer extends BaseAudioBackend {
    */
   preloadNext(options: PreloadNextOptions | string): void {
     if (!isGaplessActive(this.gaplessSettings)) return;
-    const { url, duration, blob } = typeof options === 'string' ? { url: options, duration: undefined, blob: undefined } : options;
-    this.nextSource = { url, expectedDuration: duration, blob };
-    if (this.isStreaming) this.session?.setNext(this.nextSource);
+    const { url, duration, blob, size, cache, signal } = typeof options === 'string'
+      ? { url: options, duration: undefined, blob: undefined, size: undefined, cache: undefined, signal: undefined }
+      : options;
+    this.nextSource = { url, expectedDuration: duration, blob, size, cache };
+    if (this.isStreaming) this.session?.setNext(this.nextSource, signal);
   }
 
   clearPreload(): void {

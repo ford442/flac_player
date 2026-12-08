@@ -34,6 +34,8 @@ export const CatalogSongSchema = v.looseObject({
   last_played: maybe(v.string()),
   type: maybe(v.string()),
   duration: maybe(v.number()),
+  /** File size in bytes: lets playback skip the size request (a host may hide `Content-Range`). */
+  size: maybe(v.number()),
   play_count: maybe(v.number()),
   tags: maybe(v.array(v.string())),
   created_at: maybe(v.string()),

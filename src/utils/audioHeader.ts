@@ -1,9 +1,7 @@
 /**
  * Lightweight FLAC/WAV header parsing for sample-accurate duration.
- * Fetches only the first bytes of a remote file via HTTP Range when possible.
+ * Pure byte parsing; `audio/mediaProbe.ts` fetches the bytes (one ranged head read per URL).
  */
-
-import { fetchByteRange } from './rangeFetch';
 
 export interface ParsedAudioHeader {
   sampleRate: number;
@@ -11,6 +9,7 @@ export interface ParsedAudioHeader {
   totalSamples: number;
   durationSeconds: number;
   format: 'flac' | 'wav';
+  bitsPerSample?: number;
 }
 
 export const HEADER_PROBE_BYTES = 64 * 1024;
@@ -54,6 +53,7 @@ export function parseFlacHeader(buffer: ArrayBuffer): ParsedAudioHeader | null {
 
       const sampleRate = ((b10 << 12) | (b11 << 4) | (b12 >> 4)) >>> 0;
       const channels = ((b12 & 0x0e) >> 1) + 1;
+      const bitsPerSample = (((b12 & 0x01) << 4) | (b13 >> 4)) + 1;
       const totalSamples =
         ((b13 & 0x0f) * 0x100000000) +
         (b14 * 0x1000000) +
@@ -69,6 +69,7 @@ export function parseFlacHeader(buffer: ArrayBuffer): ParsedAudioHeader | null {
         totalSamples,
         durationSeconds,
         format: 'flac',
+        bitsPerSample,
       };
     }
 
@@ -118,6 +119,7 @@ export function parseWavHeader(buffer: ArrayBuffer): ParsedAudioHeader | null {
     totalSamples,
     durationSeconds: totalSamples / sampleRate,
     format: 'wav',
+    bitsPerSample,
   };
 }
 
@@ -125,15 +127,8 @@ export function parseAudioHeader(buffer: ArrayBuffer): ParsedAudioHeader | null 
   return parseFlacHeader(buffer) ?? parseWavHeader(buffer);
 }
 
-/** Probe remote URL header for precise duration; returns null on failure. */
-export async function probeRemoteAudioDuration(
-  url: string,
-  signal?: AbortSignal
-): Promise<ParsedAudioHeader | null> {
-  try {
-    const headerBytes = await fetchByteRange(url, 0, HEADER_PROBE_BYTES - 1, signal);
-    return parseAudioHeader(headerBytes);
-  } catch {
-    return null;
-  }
+/** {@link parseAudioHeader} over a byte view (copies only when the view does not span its buffer). */
+export function parseAudioHeaderBytes(bytes: Uint8Array): ParsedAudioHeader | null {
+  const whole = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength;
+  return parseAudioHeader(whole ? bytes.buffer as ArrayBuffer : bytes.slice().buffer);
 }

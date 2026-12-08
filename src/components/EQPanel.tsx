@@ -258,7 +258,7 @@ export const EQPanel: React.FC<EQPanelProps> = ({
           <div className="flex items-center justify-between mt-2">
             <span id={keepPitchLabelId} className="text-xs text-gray-400">
               Keep pitch
-              <span className="text-gray-400/70"> — off is varispeed (chipmunk)</span>
+              <span className="text-gray-400"> — off is varispeed (chipmunk)</span>
             </span>
             <button
               type="button"

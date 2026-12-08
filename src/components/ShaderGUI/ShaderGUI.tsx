@@ -80,6 +80,7 @@ export const ShaderGUI: React.FC<ShaderGUIProps> = ({
       ? {
           cacheKey: currentTrack.id || currentTrack.url,
           url: currentTrack.url,
+          size: currentTrack.size,
           file: ownsFile(currentTrack.url, currentFile) ? currentFile : undefined,
         }
       : null

@@ -178,6 +178,90 @@ describe('worklet hi-fi transport', () => {
   });
 });
 
+describe('worklet hi-fi load cancellation', () => {
+  // Aborting at different moments hits different awaits of the start (probe, graph, resampler, resume).
+  it.each(TRANSPORTS.flatMap((t) => [0, 15, 60].map((delay) => ({ ...t, delay }))))(
+    '$name: a load aborted after $delay ms rejects promptly, and the next load plays from sample 0',
+    async ({ sharedRing, delay }) => {
+      await withBackend(player(sharedRing), async (backend) => {
+        const tap = recordWorkletTap(backend);
+        const controller = new AbortController();
+        const first = backend.loadFromURLStreaming!(seekUrl, { expectedDuration: 40, signal: controller.signal })
+          .then(() => 'loaded', (err: unknown) => err);
+        await sleep(delay);
+        controller.abort();
+        const outcome = await first;
+        // Late enough, the load simply finished first; otherwise it must reject as aborted.
+        if (outcome !== 'loaded') expect((outcome as DOMException).name).toBe('AbortError');
+        tap.clear();
+
+        await backend.loadFromURLStreaming!(seekUrl, { expectedDuration: 40 });
+        await backend.play();
+        await waitFor(() => tap.frames.some((n) => n >= 0), 10_000);
+        // The superseded start left no second node or feeder behind: one contiguous run from 0.
+        const played = tap.frames.filter((n) => n >= 0);
+        expect(played[0]).toBe(0);
+        expect(played.every((n, i) => i === 0 || n === played[i - 1] + 1)).toBe(true);
+        expect(backend.getState().duration).toBeCloseTo(40, 1);
+        await waitFor(() => backend.getCurrentTime() > 0.3);
+      });
+    }
+  );
+
+  it.each(TRANSPORTS)('$name: a superseded start that resumes late leaves the next load\'s node and feeder alone', async ({ sharedRing }) => {
+    await withBackend(player(sharedRing), async (backend) => {
+      // startStreaming's first await is ensureWorkletGraph(sampleRate, channels) (a plain load calls it
+      // with no arguments). Hold that one call: the abort lands while the start is mid-flight.
+      const worklet = backend as unknown as { ensureWorkletGraph(...args: number[]): Promise<void> };
+      const realEnsure = worklet.ensureWorkletGraph.bind(worklet);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let entered!: () => void;
+      const reachedStart = new Promise<void>((resolve) => { entered = resolve; });
+      let held = false;
+      worklet.ensureWorkletGraph = async (...args) => {
+        if (args.length > 0 && !held) {
+          held = true;
+          entered();
+          await gate;
+        }
+        return realEnsure(...args);
+      };
+
+      const tap = recordWorkletTap(backend);
+      const controller = new AbortController();
+      const first = backend.loadFromURLStreaming!(seekUrl, { expectedDuration: 40, signal: controller.signal })
+        .then(() => 'loaded', (err: unknown) => err);
+      await reachedStart;
+      controller.abort();
+      expect(((await first) as DOMException).name).toBe('AbortError');
+
+      await backend.loadFromURLStreaming!(seekUrl, { expectedDuration: 40 });
+      await backend.play();
+      await waitFor(() => tap.frames.some((n) => n >= 0), 10_000);
+      const node = internals(backend).workletNode;
+      const feeder = internals(backend).streamFeeder;
+      expect(node).not.toBeNull();
+
+      release(); // the abandoned start resumes now, after the next load is playing
+      await sleep(400);
+      expect(internals(backend).workletNode).toBe(node);
+      expect(internals(backend).streamFeeder).toBe(feeder);
+      const played = tap.frames.filter((n) => n >= 0);
+      expect(played[0]).toBe(0);
+      expect(played.every((n, i) => i === 0 || n === played[i - 1] + 1)).toBe(true);
+    });
+  });
+
+  it('rejects a load whose signal is already aborted, without starting anything', async () => {
+    await withBackend(player(true), async (backend) => {
+      await expect(backend.loadFromURLStreaming!(seekUrl, { signal: AbortSignal.abort() }))
+        .rejects.toMatchObject({ name: 'AbortError' });
+      expect(internals(backend).workletNode).toBeNull();
+    });
+  });
+});
+
 describe('worklet hi-fi playback rate', () => {
   it('reports the capability and changes audible tempo; the clock stays in media seconds', async () => {
     await withBackend(player(true), async (backend, manager) => {
