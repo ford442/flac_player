@@ -1,7 +1,7 @@
 // @ts-check
 /* global sampleRate */
 // AudioWorkletProcessor running the speaker DSP chain from src/sdl/dsp_chain.h
-// (ReplayGain -> limiter -> volume -> pitch hold -> EQ) compiled to public/dsp-chain.wasm by
+// (ReplayGain + pre-amp -> pitch hold -> EQ -> true-peak limiter -> volume) compiled to public/dsp-chain.wasm by
 // scripts/build-dsp-wasm.sh, for every backend: the `sdl` engine's worklet
 // feeds this graph too (#268). Static same-origin module (no blob
 // URL). Message types live in dspChainMessages.ts.
@@ -41,6 +41,7 @@ const RING_MAX_BLOCK = 8192;
  * @property {() => void} request_reset
  * @property {(rate: number, preservePitch: number) => void} set_playback_rate
  * @property {(channels: number, sampleRate: number) => number} configure_stretch
+ * @property {(sampleRate: number) => number} limiter_latency_frames
  * @property {(numFloats: number, channels: number, sampleRate: number, volume: number) => void} process
  */
 
@@ -81,9 +82,10 @@ class DspChainProcessor extends AudioWorkletProcessor {
       // The format is fixed for this node (explicit channelCount, the context's
       // rate), so size the stretcher once, here, outside process().
       const stretchLatencyFrames = dsp.configure_stretch(this.channels, sampleRate);
+      const limiterLatencyFrames = dsp.limiter_latency_frames(sampleRate);
       this.volume = volume;
       this.dsp = dsp;
-      this.send({ type: 'ready', stretchLatencyFrames });
+      this.send({ type: 'ready', stretchLatencyFrames, limiterLatencyFrames });
     } catch (err) {
       this.send({ type: 'error', message: String(err) });
     }

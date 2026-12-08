@@ -30,6 +30,10 @@ export interface PlayerFallbackSettingsTabProps {
   setReplayGainMode: (mode: ReplayGainMode) => void;
   replayGainLimiter: boolean;
   setReplayGainLimiter: (enabled: boolean) => void;
+  replayGainPreampDb?: number;
+  setReplayGainPreampDb?: (db: number) => void;
+  replayGainUntaggedPreampDb?: number;
+  setReplayGainUntaggedPreampDb?: (db: number) => void;
   latencyMode: LatencyMode;
   setLatencyMode: (mode: LatencyMode) => void;
   audioOutput: AudioOutputControls;
@@ -40,6 +44,7 @@ export const PlayerFallbackSettingsTab: React.FC<PlayerFallbackSettingsTabProps>
   eqGains, setEQBandGain, resetEQ, playbackRate, setPlaybackRate, preservePitch, setPreservePitch,
   gaplessMode, setGaplessMode, crossfadeMs, setCrossfadeMs,
   replayGainMode, setReplayGainMode, replayGainLimiter, setReplayGainLimiter,
+  replayGainPreampDb, setReplayGainPreampDb, replayGainUntaggedPreampDb, setReplayGainUntaggedPreampDb,
   latencyMode, setLatencyMode, audioOutput,
   onClearCache,
 }) => {
@@ -67,6 +72,9 @@ export const PlayerFallbackSettingsTab: React.FC<PlayerFallbackSettingsTabProps>
             crossfadeMs={crossfadeMs} onCrossfadeMsChange={setCrossfadeMs}
             replayGainMode={replayGainMode} onReplayGainModeChange={setReplayGainMode}
             replayGainLimiter={replayGainLimiter} onReplayGainLimiterChange={setReplayGainLimiter}
+            replayGainPreampDb={replayGainPreampDb} onReplayGainPreampChange={setReplayGainPreampDb}
+            replayGainUntaggedPreampDb={replayGainUntaggedPreampDb}
+            onReplayGainUntaggedPreampChange={setReplayGainUntaggedPreampDb}
             latencyMode={latencyMode} onLatencyModeChange={setLatencyMode}
             audioOutput={audioOutput} />
         </div>

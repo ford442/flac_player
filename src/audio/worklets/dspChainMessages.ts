@@ -17,7 +17,9 @@ export interface DspChainEqBand {
 /** Settings applied before the first render quantum (later changes are messages). */
 export interface DspChainInitialState {
   eqBands: DspChainEqBand[];
+  /** ReplayGain with pre-amp, linear. */
   replayGain: number;
+  /** True-peak limiter after the EQ (dsp_limiter.h). */
   limiter: boolean;
   volume: number;
   /** Varispeed rate of the source feeding the chain (1 when an `<audio>` element holds pitch itself). */
@@ -49,6 +51,7 @@ export const DSP_EQ_TYPE_CODES: Partial<Record<BiquadFilterType, number>> = {
 /** Main thread → processor. */
 export type DspChainInbound =
   | ({ type: 'eqBand'; index: number } & DspChainEqBand)
+  /** ReplayGain with pre-amp (ramped over a quantum) and the limiter switch (crossfaded). */
   | { type: 'replayGain'; linear: number; limiter: boolean }
   | { type: 'volume'; volume: number }
   /** Source rate / pitch hold; retunes the stretcher, never resets its window. */
@@ -62,6 +65,8 @@ export type DspChainOutbound =
    * `stretchLatencyFrames`: delay the pitch-hold stage adds while engaged, at the
    * processor's fixed format (sized in the constructor, never on the audio
    * callback); 0 = pitch hold unavailable at this channel count × rate.
+   * `limiterLatencyFrames`: delay the true-peak limiter adds while it is on
+   * (look-ahead + detector lag at the context rate); 0 while it is off.
    */
-  | { type: 'ready'; stretchLatencyFrames: number }
+  | { type: 'ready'; stretchLatencyFrames: number; limiterLatencyFrames: number }
   | { type: 'error'; message: string };

@@ -206,10 +206,15 @@ describe('analysis ring (dsp-chain worklet writer → AnalysisRingReader)', () =
     expect(read.frames).toBe(128);
   });
 
-  it('ready reports the pitch-hold latency the processor sized at construction', () => {
+  it('ready reports the pitch-hold and limiter latencies the processor sized at construction', () => {
     posted.length = 0;
     processor(null, 2);
-    expect(posted).toContainEqual({ type: 'ready', stretchLatencyFrames: Math.round(0.15 * RATE) });
+    // Limiter: 5 ms look-ahead + 16 frames of detector lag + 1.
+    expect(posted).toContainEqual({
+      type: 'ready',
+      stretchLatencyFrames: Math.round(0.15 * RATE),
+      limiterLatencyFrames: Math.round(0.005 * RATE) + 17,
+    });
   });
 
   it('a held playbackRate transposes the processor output; varispeed leaves it alone', () => {

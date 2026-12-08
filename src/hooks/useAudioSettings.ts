@@ -15,6 +15,9 @@ import {
 } from '../types/gapless';
 import {
   DEFAULT_REPLAYGAIN_MODE,
+  PREAMP_DB_MAX,
+  PREAMP_DB_MIN,
+  REPLAYGAIN_MODES,
   type ReplayGainMode,
   type ReplayGainSettings,
 } from '../utils/replayGain';
@@ -35,6 +38,8 @@ const GAPLESS_MODE_KEY = 'flac_player_gapless_mode';
 const CROSSFADE_MS_KEY = 'flac_player_crossfade_ms';
 const REPLAYGAIN_MODE_KEY = 'flac_player_replaygain_mode';
 const REPLAYGAIN_LIMITER_KEY = 'flac_player_replaygain_limiter';
+const REPLAYGAIN_PREAMP_KEY = 'flac_player_replaygain_preamp';
+const REPLAYGAIN_UNTAGGED_PREAMP_KEY = 'flac_player_replaygain_untagged_preamp';
 const LATENCY_MODE_KEY = 'flac_player_latency_mode';
 const OUTPUT_DEVICE_KEY = 'flac_player_output_device';
 const RENDER_SIZE_KEY = 'flac_player_render_size';
@@ -101,7 +106,7 @@ function loadStoredCrossfadeMs(): number {
 function loadStoredReplayGainMode(): ReplayGainMode {
   try {
     const stored = localStorage.getItem(REPLAYGAIN_MODE_KEY);
-    if (stored === 'off' || stored === 'track' || stored === 'album') return stored;
+    if ((REPLAYGAIN_MODES as readonly string[]).includes(stored ?? '')) return stored as ReplayGainMode;
   } catch { /* ignore */ }
   return DEFAULT_REPLAYGAIN_MODE;
 }
@@ -120,6 +125,19 @@ function loadStoredReplayGainLimiter(): boolean {
     return localStorage.getItem(REPLAYGAIN_LIMITER_KEY) === 'true';
   } catch {
     return true;
+  }
+}
+
+function clampPreamp(db: number): number {
+  return Math.max(PREAMP_DB_MIN, Math.min(PREAMP_DB_MAX, Math.round(db * 2) / 2));
+}
+
+function loadStoredPreamp(key: string): number {
+  try {
+    const raw = Number(localStorage.getItem(key));
+    return Number.isFinite(raw) ? clampPreamp(raw) : 0;
+  } catch {
+    return 0;
   }
 }
 
@@ -172,6 +190,12 @@ export interface AudioSettingsHook {
   setReplayGainMode: (mode: ReplayGainMode) => void;
   replayGainLimiter: boolean;
   setReplayGainLimiter: (enabled: boolean) => void;
+  /** dB added to tagged tracks' ReplayGain (0.5 dB steps, ±12). */
+  replayGainPreampDb: number;
+  setReplayGainPreampDb: (db: number) => void;
+  /** dB applied to tracks without ReplayGain tags (0.5 dB steps, ±12). */
+  replayGainUntaggedPreampDb: number;
+  setReplayGainUntaggedPreampDb: (db: number) => void;
   replayGainSettings: ReplayGainSettings;
   latencyMode: LatencyMode;
   setLatencyMode: (mode: LatencyMode) => void;
@@ -194,6 +218,10 @@ export function useAudioSettings(): AudioSettingsHook {
   const [crossfadeMs, setCrossfadeMsState] = useState<number>(loadStoredCrossfadeMs);
   const [replayGainMode, setReplayGainModeState] = useState<ReplayGainMode>(loadStoredReplayGainMode);
   const [replayGainLimiter, setReplayGainLimiterState] = useState<boolean>(loadStoredReplayGainLimiter);
+  const [replayGainPreampDb, setPreampState] = useState<number>(() => loadStoredPreamp(REPLAYGAIN_PREAMP_KEY));
+  const [replayGainUntaggedPreampDb, setUntaggedPreampState] = useState<number>(
+    () => loadStoredPreamp(REPLAYGAIN_UNTAGGED_PREAMP_KEY),
+  );
   const [latencyMode, setLatencyModeState] = useState<LatencyMode>(loadStoredLatencyMode);
   const [renderSizeMode, setRenderSizeMode] = useState<RenderSizeMode>(loadStoredRenderSizeMode);
   const [outputDevice, setOutputDevice] = useState<OutputDeviceSetting>(loadStoredOutputDevice);
@@ -228,6 +256,14 @@ export function useAudioSettings(): AudioSettingsHook {
   useEffect(() => {
     try { localStorage.setItem(REPLAYGAIN_LIMITER_KEY, String(replayGainLimiter)); } catch { /* quota */ }
   }, [replayGainLimiter]);
+
+  useEffect(() => {
+    try { localStorage.setItem(REPLAYGAIN_PREAMP_KEY, String(replayGainPreampDb)); } catch { /* quota */ }
+  }, [replayGainPreampDb]);
+
+  useEffect(() => {
+    try { localStorage.setItem(REPLAYGAIN_UNTAGGED_PREAMP_KEY, String(replayGainUntaggedPreampDb)); } catch { /* quota */ }
+  }, [replayGainUntaggedPreampDb]);
 
   useEffect(() => {
     try { localStorage.setItem(LATENCY_MODE_KEY, latencyMode); } catch { /* quota */ }
@@ -277,6 +313,14 @@ export function useAudioSettings(): AudioSettingsHook {
     setReplayGainLimiterState(enabled);
   }, []);
 
+  const setReplayGainPreampDb = useCallback((db: number) => {
+    setPreampState(clampPreamp(db));
+  }, []);
+
+  const setReplayGainUntaggedPreampDb = useCallback((db: number) => {
+    setUntaggedPreampState(clampPreamp(db));
+  }, []);
+
   const setLatencyMode = useCallback((mode: LatencyMode) => {
     setLatencyModeState(mode);
   }, []);
@@ -300,8 +344,13 @@ export function useAudioSettings(): AudioSettingsHook {
   // Stable objects: the engine receives them in an effect keyed on identity.
   const gaplessSettings = useMemo<GaplessSettings>(() => ({ mode: gaplessMode, crossfadeMs }), [gaplessMode, crossfadeMs]);
   const replayGainSettings = useMemo<ReplayGainSettings>(
-    () => ({ mode: replayGainMode, limiterEnabled: replayGainLimiter }),
-    [replayGainMode, replayGainLimiter],
+    () => ({
+      mode: replayGainMode,
+      limiterEnabled: replayGainLimiter,
+      preampDb: replayGainPreampDb,
+      untaggedPreampDb: replayGainUntaggedPreampDb,
+    }),
+    [replayGainMode, replayGainLimiter, replayGainPreampDb, replayGainUntaggedPreampDb],
   );
 
   return {
@@ -323,6 +372,10 @@ export function useAudioSettings(): AudioSettingsHook {
     setReplayGainMode,
     replayGainLimiter,
     setReplayGainLimiter,
+    replayGainPreampDb,
+    setReplayGainPreampDb,
+    replayGainUntaggedPreampDb,
+    setReplayGainUntaggedPreampDb,
     replayGainSettings,
     latencyMode,
     setLatencyMode,

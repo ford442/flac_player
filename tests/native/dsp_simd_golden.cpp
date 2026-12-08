@@ -1,4 +1,5 @@
-// Scalar vs wasm-SIMD speaker DSP golden test (dsp_chain.h).
+// Scalar vs wasm-SIMD speaker DSP golden test (dsp_chain.h): the two EQ paths
+// must be bit-identical, with the true-peak limiter (dsp_limiter.h) off and on.
 // Build + run: npm run test:dsp-golden
 // Also prints an FNV-1a hash of the SIMD output per limiter setting;
 // tests/dspChainWasm.test.ts replays these vectors through public/dsp-chain.wasm
@@ -61,7 +62,7 @@ int main() {
         double maxDiff = 0;
         for (size_t i = 0; i < a.size(); ++i) maxDiff = std::max(maxDiff, (double)std::fabs(a[i] - b[i]));
         std::printf("limiter=%d max |scalar - simd| = %.3g  simd fnv1a = 0x%08x\n", lim, maxDiff, fnv1a(b));
-        if (!(maxDiff <= 1e-6)) ++failures;
+        if (!(maxDiff == 0.0)) ++failures;
     }
     std::puts(failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;

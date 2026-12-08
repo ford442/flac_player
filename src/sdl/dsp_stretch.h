@@ -1,6 +1,6 @@
 #pragma once
-// Pitch hold for the speed control, a stage of dsp_chain.h (after the limiter
-// and volume, before EQ, so EQ shapes what is heard).
+// Pitch hold for the speed control, a stage of dsp_chain.h (after ReplayGain,
+// before EQ, the limiter and volume, so EQ shapes what is heard).
 //
 // Every source the chain hears plays varispeed: BufferSourceNode.playbackRate,
 // the flac worklet and the `sdl` engine all read their PCM at `rate` frames per

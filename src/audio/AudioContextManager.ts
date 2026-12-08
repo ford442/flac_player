@@ -10,7 +10,7 @@ import {
 import { applyAnalyserPolicy } from './analyserPolicy';
 import { setAnalysisTap } from './analysisRing';
 import { sharedLoudnessMeter, type LoudnessReading } from './loudnessMeter';
-import { ReplayGainNode } from './ReplayGainNode';
+import { LimiterNode } from './LimiterNode';
 import {
   DEFAULT_AUDIO_CONTEXT_POLICY,
   chooseContextSampleRate,
@@ -60,6 +60,12 @@ export interface AudioOutputInfo {
   dspEngine: DspEngine;
   /** How the speed control treats pitch right now. */
   pitch: PitchHoldInfo;
+  /**
+   * Seconds the true-peak limiter delays the output (its look-ahead), while it
+   * is on in the dsp-chain worklet; 0 otherwise. {@link AudioContextManager.getDspLatency}
+   * adds the pitch-hold latency for clocks, gapless and rooms.
+   */
+  limiterLatency: number;
   /**
    * EBU R128 momentary / short-term loudness of the chain's output, from the
    * analysis ring (src/audio/loudnessMeter.ts); null while nothing meters it.
@@ -132,8 +138,9 @@ export function isAudioContextSinkSupported(): boolean {
  * Web Audio backends connect disposable source/input nodes via {@link connectInput};
  * the speaker DSP -> Analyser -> destination chain is rebuilt when sample rate or
  * latency hint changes. Speaker DSP is the `dsp-chain` worklet (dsp_chain.h in
- * WASM, identical to SDL) once it loads, else ReplayGain -> master Gain -> EQ
- * as Web Audio nodes.
+ * WASM, identical to SDL) once it loads, else the same stage order as Web Audio
+ * nodes: ReplayGain Gain -> EQ -> limiter (DynamicsCompressorNode, no look-ahead
+ * or true-peak detection) -> master Gain.
  * External playback integrations can tap PCM into the analyser via
  * {@link connectVisualizerFeed} while {@link setExternalPlaybackActive} mutes Web Audio speakers.
  *
@@ -150,9 +157,11 @@ export function isAudioContextSinkSupported(): boolean {
  */
 export class AudioContextManager {
   private context: AudioContext | null = null;
-  private replayGain: ReplayGainNode | null = null;
+  /** Fallback chain: ReplayGain (with pre-amp) -> EQ -> limiter -> master volume. */
+  private replayGain: GainNode | null = null;
   private masterGain: GainNode | null = null;
   private eqChain: EQChain | null = null;
+  private limiter: LimiterNode | null = null;
   private analyser: AnalyserNode | null = null;
   private speakerGain: GainNode | null = null;
   /** Unity fan-in for backend sources; routed to the DSP worklet or the fallback chain. */
@@ -367,8 +376,23 @@ export class AudioContextManager {
       graphGeneration: this.graphGeneration,
       dspEngine: this.getDspEngine(),
       pitch: this.getPitchHold(),
+      limiterLatency: this.getLimiterLatency(),
       loudness: sharedLoudnessMeter.latest(),
     };
+  }
+
+  /** Seconds the dsp-chain limiter delays the output while it is on (0 off, or on the fallback). */
+  getLimiterLatency(): number {
+    return this.limiterEnabled && this.dspChain ? this.dspChain.limiterLatency : 0;
+  }
+
+  /**
+   * Seconds the speaker DSP delays what reaches the destination beyond the
+   * context's own latency: the limiter's look-ahead plus the pitch hold while
+   * it runs. Clocks, gapless and rooms add it to `outputLatency`.
+   */
+  getDspLatency(): number {
+    return this.getLimiterLatency() + this.getPitchHold().latency;
   }
 
   /** Who holds pitch at the current source rate (see {@link setSourceRate}). */
@@ -556,9 +580,10 @@ export class AudioContextManager {
     return this.volume;
   }
 
+  /** ReplayGain with pre-amp, linear (src/utils/replayGain.ts computes it). */
   setReplayGainLinear(linear: number): void {
     this.replayGainLinear = Math.max(0, linear);
-    this.replayGain?.setGainLinear(this.replayGainLinear);
+    if (this.replayGain) this.replayGain.gain.value = this.replayGainLinear;
     this.dspChain?.setReplayGain(this.replayGainLinear, this.limiterEnabled);
   }
 
@@ -566,9 +591,10 @@ export class AudioContextManager {
     return this.replayGainLinear;
   }
 
+  /** The limiter after the EQ (true-peak in the worklet, DynamicsCompressorNode on the fallback). */
   setReplayGainLimiter(enabled: boolean): void {
     this.limiterEnabled = enabled;
-    this.replayGain?.setLimiterEnabled(enabled);
+    this.limiter?.setEnabled(enabled);
     this.dspChain?.setReplayGain(this.replayGainLinear, this.limiterEnabled);
   }
 
@@ -616,9 +642,10 @@ export class AudioContextManager {
     this.watchContext(context);
     this.appliedLatencyHint = applied.latencyHint ?? this.policy.latencyHint;
     this.appliedRenderSizeHint = applied.renderSizeHint;
-    this.replayGain = new ReplayGainNode(this.context);
-    this.masterGain = this.context.createGain();
+    this.replayGain = this.context.createGain();
     this.eqChain = new EQChain(this.context);
+    this.limiter = new LimiterNode(this.context);
+    this.masterGain = this.context.createGain();
     this.analyser = this.context.createAnalyser();
     applyAnalyserPolicy(this.analyser);
     this.speakerGain = this.context.createGain();
@@ -626,10 +653,12 @@ export class AudioContextManager {
     this.visualizerFeedGain.gain.value = 1;
     this.inputGain = this.context.createGain();
 
-    this.inputGain.connect(this.replayGain.input);
-    this.replayGain.output.connect(this.masterGain);
-    this.masterGain.connect(this.eqChain.input);
-    this.eqChain.output.connect(this.analyser);
+    // Fallback order matches dsp_chain.h: ReplayGain -> EQ -> limiter -> volume.
+    this.inputGain.connect(this.replayGain);
+    this.replayGain.connect(this.eqChain.input);
+    this.eqChain.output.connect(this.limiter.input);
+    this.limiter.output.connect(this.masterGain);
+    this.masterGain.connect(this.analyser);
     this.visualizerFeedGain.connect(this.analyser);
     this.analyser.connect(this.speakerGain);
     this.speakerGain.connect(this.context.destination);
@@ -749,7 +778,7 @@ export class AudioContextManager {
     if (!ctx) return;
     const destination = ctx.destination;
     const count = destinationChannelCount(this.lastTrackChannels, destination.maxChannelCount);
-    if (count !== undefined) this.replayGain?.setChannelCount(count);
+    if (count !== undefined) this.limiter?.setChannelCount(count);
     if (count !== undefined && destination.channelCount !== count) {
       try {
         destination.channelCount = count;
@@ -767,10 +796,8 @@ export class AudioContextManager {
 
   private applyStoredGraphState(): void {
     if (this.masterGain) this.masterGain.gain.value = this.volume;
-    if (this.replayGain) {
-      this.replayGain.setGainLinear(this.replayGainLinear);
-      this.replayGain.setLimiterEnabled(this.limiterEnabled);
-    }
+    if (this.replayGain) this.replayGain.gain.value = this.replayGainLinear;
+    this.limiter?.setEnabled(this.limiterEnabled);
     if (this.eqChain) this.eqChain.setAllGains(this.eqGains);
     if (this.speakerGain) {
       this.speakerGain.gain.value = this.externalPlaybackActive ? 0 : 1;
@@ -781,6 +808,7 @@ export class AudioContextManager {
     const previous = this.context;
     this.replayGain?.disconnect();
     this.eqChain?.disconnect();
+    this.limiter?.disconnect();
     this.dspChain?.disconnect();
     this.dspChain = null;
     setAnalysisTap('dsp-chain', null);
@@ -789,6 +817,7 @@ export class AudioContextManager {
     this.replayGain = null;
     this.masterGain = null;
     this.eqChain = null;
+    this.limiter = null;
     this.analyser = null;
     this.speakerGain = null;
     this.visualizerFeedGain = null;

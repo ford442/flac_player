@@ -73,10 +73,15 @@ FLAC in streaming mode never takes the whole-file path, so `getDecodedPcm()` is 
 the decode) and a successor with a different rate/channel count is reloaded, not spliced — see "What the buffered
 path gave" in `docs/AUDIO_BACKENDS.md`.
 
-Speaker DSP for every backend, `sdl` included (ReplayGain → limiter → volume → pitch hold → EQ) is
-the `dsp-chain` AudioWorklet running `src/sdl/dsp_chain.h` as WASM. `EQChain` / `ReplayGainNode` are
-the fallback when it fails to load (`?dsp=webaudio` forces the fallback). Keep `DEFAULT_EQ_BANDS`
-the single band layout.
+Speaker DSP for every backend, `sdl` included (ReplayGain + pre-amp → pitch hold → EQ → true-peak
+limiter → volume) is the `dsp-chain` AudioWorklet running `src/sdl/dsp_chain.h` as WASM. The limiter
+(`src/sdl/dsp_limiter.h`: 4× true peak, 5 ms look-ahead, per-frame channel-linked gain, −1 dBTP) stays
+after the EQ; its latency is reported next to the stretch latency (`getDspLatency()`). Gain changes ramp
+and EQ coefficient changes crossfade over a render quantum. A `GainNode` / `EQChain` / `LimiterNode`
+(same order, no true peak) is the fallback when it fails to load (`?dsp=webaudio` forces the fallback).
+Keep `DEFAULT_EQ_BANDS` the single band layout. ReplayGain selection (`utils/replayGain.ts`): album mode
+uses the track's own album gain, the peak comes from the same tag, peak protection never depends on the
+limiter toggle. `npm run test:native` (host) covers the limiter; CI runs it.
 
 **Speed vs varispeed (#283):** sources play varispeed; with "Keep pitch" (default) the chain's
 `dsp_stretch.h` (Signalsmith Stretch, pinned in `scripts/dsp-third-party.sh`) transposes by 1/rate.

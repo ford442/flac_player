@@ -1,17 +1,20 @@
-import { dbToLinear } from '../utils/replayGain';
-
 /**
- * ReplayGain gain stage with optional soft limiter.
+ * Limiter stage of the Web Audio fallback chain (AudioContextManager:
+ * ReplayGain GainNode -> EQChain -> LimiterNode -> master volume), the same
+ * stage order as dsp_chain.h. Used only when the `dsp-chain` worklet is not
+ * running.
  *
- * Inserted before the user master volume fader so loudness normalization
- * is independent of the volume slider.
+ * Unlike dsp_limiter.h it is a DynamicsCompressorNode at ratio 20: no
+ * guaranteed look-ahead (the spec leaves it to the browser), no true-peak
+ * (inter-sample) detection and no hard ceiling, so fast transients can pass
+ * the -1 dBFS threshold.
  *
- * The limiter is only in the chain while enabled. DynamicsCompressorNode is
+ * The compressor is only in the chain while enabled. DynamicsCompressorNode is
  * clamped to two channels (`channelCountMode: 'clamped-max'`), so leaving it in
  * at ratio 1 downmixed 5.1 / 7.1 to stereo. Wider tracks are limited per channel
  * pair (front L/R, C/LFE, surround L/R, …) and merged back to full width.
  */
-export class ReplayGainNode {
+export class LimiterNode {
   readonly input: GainNode;
   readonly output: GainNode;
   private limiterEnabled = false;
@@ -21,20 +24,11 @@ export class ReplayGainNode {
 
   constructor(private readonly context: BaseAudioContext) {
     this.input = context.createGain();
-    this.input.gain.value = 1;
     this.output = context.createGain();
     this.rewire();
   }
 
-  setGainDb(db: number): void {
-    this.input.gain.value = dbToLinear(db);
-  }
-
-  setGainLinear(linear: number): void {
-    this.input.gain.value = Math.max(0, linear);
-  }
-
-  setLimiterEnabled(enabled: boolean): void {
+  setEnabled(enabled: boolean): void {
     if (enabled === this.limiterEnabled) return;
     this.limiterEnabled = enabled;
     this.rewire();

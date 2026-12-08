@@ -19,6 +19,7 @@ interface DspExports {
   process(numFloats: number, channels: number, sampleRate: number, volume: number): void;
   set_playback_rate(rate: number, preservePitch: number): void;
   configure_stretch(channels: number, sampleRate: number): number;
+  limiter_latency_frames(sampleRate: number): number;
   stretch_engaged(): number;
   loudness_reset(channels: number, sampleRate: number): void;
   loudness_push(numFloats: number): void;
@@ -120,7 +121,7 @@ function fnv1a(samples: Float32Array): number {
 }
 
 // `npm run test:dsp-golden` prints these for the SDL build of dsp_chain.h.
-const NATIVE_GOLDEN_FNV1A = { limiterOff: 0xd443445c, limiterOn: 0x70844a79 };
+const NATIVE_GOLDEN_FNV1A = { limiterOff: 0x8da9a21d, limiterOn: 0xb4d8d9ea };
 // ...and these from tests/native/dsp_stretch_golden.cpp (pitch hold).
 const STRETCH_GOLDEN_FNV1A = { unityHold: 0x811867b3, held125: 0x815f2789 };
 
@@ -192,7 +193,7 @@ describe('dsp-chain.wasm (dsp_chain.h for the AudioWorklet)', () => {
     const module = new WebAssembly.Module(wasmBytes);
     const names = WebAssembly.Module.exports(module).map((e) => e.name);
     for (const name of [
-      'set_playback_rate', 'configure_stretch', 'stretch_engaged',
+      'set_playback_rate', 'configure_stretch', 'stretch_engaged', 'limiter_latency_frames',
       'loudness_reset', 'loudness_push', 'loudness_momentary', 'loudness_short_term',
     ]) {
       expect(names).toContain(name);
@@ -276,7 +277,7 @@ describe('dsp-chain.wasm (dsp_chain.h for the AudioWorklet)', () => {
     }
   });
 
-  it('applies ReplayGain and volume before the EQ', () => {
+  it('applies ReplayGain and volume', () => {
     const inst = instantiate();
     setGains(inst.dsp, [0, 0, 0, 0, 0]);
     inst.dsp.set_replaygain(0.5, 0);
@@ -294,6 +295,35 @@ describe('dsp-chain.wasm (dsp_chain.h for the AudioWorklet)', () => {
     for (let i = out.length / 2; i < out.length; i++) peak = Math.max(peak, Math.abs(out[i]));
     expect(peak).toBeLessThan(1);
     expect(peak).toBeGreaterThan(0.8);
+  });
+
+  it('limits after the EQ: a +12 dB low shelf under a 50 Hz sine stays at the ceiling', () => {
+    // Issue scenario: the limiter used to run before the EQ and let this out at +11 dBFS.
+    const inst = instantiate();
+    inst.dsp.set_eq_band(0, 0, 250, 1, 12);
+    for (let b = 1; b < 5; b++) inst.dsp.set_eq_band(b, 1, 1000, 1, 0);
+    inst.dsp.set_replaygain(1, 1);
+    const out = run(inst, stereoSine(50, 1, 0.89));
+    let peak = 0;
+    for (let i = 0; i < out.length; i++) peak = Math.max(peak, Math.abs(out[i]));
+    expect(20 * Math.log10(peak)).toBeLessThanOrEqual(-1);
+    expect(20 * Math.log10(peak)).toBeGreaterThan(-1.2);
+  });
+
+  it('reports the limiter latency (5 ms look-ahead + detector lag) and delays only while on', () => {
+    const { dsp } = instantiate();
+    expect(dsp.limiter_latency_frames(48000)).toBe(240 + 17);
+    expect(dsp.limiter_latency_frames(44100)).toBe(Math.round(0.005 * 44100) + 17);
+    const impulse = new Float32Array(2 * 1024);
+    impulse[2 * 100] = impulse[2 * 100 + 1] = 0.5;
+    const first = (x: Float32Array) => x.findIndex((v) => v !== 0) / 2;
+    const off = instantiate();
+    setGains(off.dsp, [0, 0, 0, 0, 0]);
+    expect(first(run(off, impulse))).toBe(100);
+    const on = instantiate();
+    setGains(on.dsp, [0, 0, 0, 0, 0]);
+    on.dsp.set_replaygain(1, 1);
+    expect(first(run(on, impulse))).toBe(100 + 257);
   });
 
   it('does not depend on the render quantum size', () => {

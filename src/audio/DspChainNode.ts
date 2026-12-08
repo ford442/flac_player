@@ -11,13 +11,14 @@ import {
 } from './worklets/dspChainMessages';
 
 /**
- * Speaker DSP (ReplayGain -> limiter -> volume -> pitch hold -> EQ) as one
- * AudioWorkletNode running src/sdl/dsp_chain.h compiled to
+ * Speaker DSP (ReplayGain + pre-amp -> pitch hold -> EQ -> true-peak limiter ->
+ * volume) as one AudioWorkletNode running src/sdl/dsp_chain.h compiled to
  * public/dsp-chain.wasm, for every backend (the `sdl` engine plays into it
  * too). AudioContextManager wires it between the backend input and the
- * analyser and keeps ReplayGainNode / EQChain as the fallback when the module
- * or AudioWorklet is unavailable (mirrors SpeexDSP → linear resampling). The
- * fallback has no pitch hold: the speed control is then varispeed.
+ * analyser and keeps a GainNode / EQChain / LimiterNode chain in the same order
+ * as the fallback when the module or AudioWorklet is unavailable (mirrors
+ * SpeexDSP → linear resampling). The fallback has no pitch hold (the speed
+ * control is then varispeed), and its limiter has no true-peak detection.
  *
  * The processor also copies its output into an analysis ring (analysisRing.ts)
  * when the page is cross-origin isolated — the Web Audio backends' side of the
@@ -33,7 +34,9 @@ const READY_TIMEOUT_MS = 3000;
 export interface DspChainSettings {
   /** dB per DEFAULT_EQ_BANDS entry. */
   eqGains: number[];
+  /** ReplayGain with pre-amp, linear. */
   replayGainLinear: number;
+  /** True-peak limiter after the EQ. */
   limiter: boolean;
   volume: number;
   /** Varispeed rate of the source feeding the chain (1 when an `<audio>` element holds pitch). */
@@ -113,7 +116,12 @@ export function isDspWasmSupported(context: BaseAudioContext): boolean {
     && !!context.audioWorklet;
 }
 
-function waitForReady(node: AudioWorkletNode): Promise<{ stretchLatencyFrames: number }> {
+interface DspReady {
+  stretchLatencyFrames: number;
+  limiterLatencyFrames: number;
+}
+
+function waitForReady(node: AudioWorkletNode): Promise<DspReady> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       node.port.onmessage = null;
@@ -122,7 +130,13 @@ function waitForReady(node: AudioWorkletNode): Promise<{ stretchLatencyFrames: n
     node.port.onmessage = (e: MessageEvent<DspChainOutbound>) => {
       clearTimeout(timer);
       node.port.onmessage = null;
-      if (e.data.type === 'ready') resolve({ stretchLatencyFrames: e.data.stretchLatencyFrames });
+      if (e.data.type === 'ready') {
+        resolve({
+          stretchLatencyFrames: e.data.stretchLatencyFrames,
+          // An older cached module may not report it.
+          limiterLatencyFrames: e.data.limiterLatencyFrames ?? 0,
+        });
+      }
       else reject(new Error(`dsp-chain processor: ${e.data.message}`));
     };
   });
@@ -170,7 +184,7 @@ export class DspChainNode {
       if (!(err instanceof DOMException && err.name === 'DataCloneError')) throw err;
       node = construct(wasm.bytes.slice(0));
     }
-    let ready: { stretchLatencyFrames: number };
+    let ready: DspReady;
     try {
       ready = await waitForReady(node);
     } catch (err) {
@@ -179,7 +193,14 @@ export class DspChainNode {
       throw err;
     }
     const reader = analysisRing ? readerForRingBuffer(analysisRing) : null;
-    return new DspChainNode(node, count, reader, Math.max(0, ready.stretchLatencyFrames | 0), context.sampleRate);
+    return new DspChainNode(
+      node,
+      count,
+      reader,
+      Math.max(0, ready.stretchLatencyFrames | 0),
+      Math.max(0, ready.limiterLatencyFrames | 0),
+      context.sampleRate,
+    );
   }
 
   private constructor(
@@ -189,6 +210,8 @@ export class DspChainNode {
     readonly analysisRing: AnalysisRingReader | null,
     /** Delay the pitch-hold stage adds while engaged; 0 = no pitch hold at this format. */
     readonly stretchLatencyFrames: number,
+    /** Delay the true-peak limiter adds while it is on (look-ahead + detector lag). */
+    readonly limiterLatencyFrames: number,
     private readonly sampleRate: number,
   ) {}
 
@@ -202,6 +225,11 @@ export class DspChainNode {
     return this.sampleRate > 0 ? this.stretchLatencyFrames / this.sampleRate : 0;
   }
 
+  /** Limiter latency in seconds while the limiter is on. */
+  get limiterLatency(): number {
+    return this.sampleRate > 0 ? this.limiterLatencyFrames / this.sampleRate : 0;
+  }
+
   private post(msg: DspChainInbound): void {
     this.node.port.postMessage(msg);
   }
@@ -211,6 +239,7 @@ export class DspChainNode {
     eqBands(gains).forEach((band, index) => this.post({ type: 'eqBand', index, ...band }));
   }
 
+  /** ReplayGain with pre-amp (linear) and the limiter switch. The worklet ramps / crossfades both. */
   setReplayGain(linear: number, limiter: boolean): void {
     this.post({ type: 'replayGain', linear: Math.max(0, linear), limiter });
   }

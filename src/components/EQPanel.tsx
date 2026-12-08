@@ -2,7 +2,7 @@ import React from 'react';
 import { DEFAULT_EQ_BANDS } from '../audio/EQChain';
 import type { GaplessMode } from '../types/gapless';
 import { MAX_CROSSFADE_MS, MIN_CROSSFADE_MS } from '../types/gapless';
-import type { ReplayGainMode } from '../utils/replayGain';
+import { PREAMP_DB_MAX, PREAMP_DB_MIN, type ReplayGainMode } from '../utils/replayGain';
 import type { LatencyMode, RenderSizeMode } from '../audio/sampleRatePolicy';
 import type { AudioOutputInfo } from '../audio/AudioContextManager';
 import type { OutputDeviceOption } from '../hooks/useAudioOutputInfo';
@@ -93,6 +93,12 @@ interface EQPanelProps {
   onReplayGainModeChange: (mode: ReplayGainMode) => void;
   replayGainLimiter: boolean;
   onReplayGainLimiterChange: (enabled: boolean) => void;
+  /** Pre-amp (dB) for tagged tracks. Omitted → no slider. */
+  replayGainPreampDb?: number;
+  onReplayGainPreampChange?: (db: number) => void;
+  /** Gain (dB) for tracks without ReplayGain tags. Omitted → no slider. */
+  replayGainUntaggedPreampDb?: number;
+  onReplayGainUntaggedPreampChange?: (db: number) => void;
   latencyMode: LatencyMode;
   onLatencyModeChange: (mode: LatencyMode) => void;
   audioOutput?: AudioOutputControls;
@@ -112,8 +118,13 @@ const GAPLESS_OPTIONS: { mode: GaplessMode; label: string; hint: string }[] = [
 const REPLAYGAIN_OPTIONS: { mode: ReplayGainMode; label: string; hint: string }[] = [
   { mode: 'off', label: 'Off', hint: 'Play files at their original level' },
   { mode: 'track', label: 'Track', hint: 'Normalize each track to reference loudness' },
-  { mode: 'album', label: 'Album', hint: 'Use album gain from the first queued track' },
+  { mode: 'album', label: 'Album', hint: "Use each track's own album gain (track gain when it has none)" },
+  { mode: 'auto', label: 'Auto', hint: 'Album gain while the queue plays an album in order, track gain otherwise' },
 ];
+
+function formatDb(db: number): string {
+  return `${db > 0 ? '+' : ''}${db.toFixed(1)} dB`;
+}
 
 const LATENCY_OPTIONS: { mode: LatencyMode; label: string; hint: string }[] = [
   { mode: 'playback', label: 'Playback', hint: 'Higher buffering — library listening and streaming' },
@@ -144,6 +155,10 @@ export const EQPanel: React.FC<EQPanelProps> = ({
   onReplayGainModeChange,
   replayGainLimiter,
   onReplayGainLimiterChange,
+  replayGainPreampDb,
+  onReplayGainPreampChange,
+  replayGainUntaggedPreampDb,
+  onReplayGainUntaggedPreampChange,
   latencyMode,
   onLatencyModeChange,
   audioOutput,
@@ -308,20 +323,59 @@ export const EQPanel: React.FC<EQPanelProps> = ({
             </button>
           ))}
         </div>
-        {replayGainMode !== 'off' && (
-          <label className="flex items-center gap-2 mt-3 text-xs text-gray-400 cursor-pointer">
+        {replayGainMode !== 'off' && replayGainPreampDb !== undefined && onReplayGainPreampChange && (
+          <div className="mt-3">
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-xs text-gray-400">Pre-amp (tagged tracks)</span>
+              <span className="text-xs font-mono text-purple-300">{formatDb(replayGainPreampDb)}</span>
+            </div>
             <input
-              type="checkbox"
-              checked={replayGainLimiter}
-              onChange={(e) => onReplayGainLimiterChange(e.target.checked)}
-              className="accent-purple-500"
+              type="range"
+              min={PREAMP_DB_MIN}
+              max={PREAMP_DB_MAX}
+              step={0.5}
+              value={replayGainPreampDb}
+              onChange={(e) => onReplayGainPreampChange(parseFloat(e.target.value))}
+              className="w-full"
+              style={{ accentColor: '#a78bfa' }}
+              aria-label="ReplayGain pre-amp for tagged tracks in decibels"
+              aria-valuetext={formatDb(replayGainPreampDb)}
             />
-            Prevent clipping (peak-aware limiter)
-          </label>
+          </div>
         )}
+        {replayGainMode !== 'off' && replayGainUntaggedPreampDb !== undefined && onReplayGainUntaggedPreampChange && (
+          <div className="mt-3">
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-xs text-gray-400">Untagged tracks</span>
+              <span className="text-xs font-mono text-purple-300">{formatDb(replayGainUntaggedPreampDb)}</span>
+            </div>
+            <input
+              type="range"
+              min={PREAMP_DB_MIN}
+              max={PREAMP_DB_MAX}
+              step={0.5}
+              value={replayGainUntaggedPreampDb}
+              onChange={(e) => onReplayGainUntaggedPreampChange(parseFloat(e.target.value))}
+              className="w-full"
+              style={{ accentColor: '#a78bfa' }}
+              aria-label="Gain for tracks without ReplayGain tags in decibels"
+              aria-valuetext={formatDb(replayGainUntaggedPreampDb)}
+            />
+          </div>
+        )}
+        <label className="flex items-center gap-2 mt-3 text-xs text-gray-400 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={replayGainLimiter}
+            onChange={(e) => onReplayGainLimiterChange(e.target.checked)}
+            className="accent-purple-500"
+          />
+          True-peak limiter (−1 dBTP, after EQ)
+        </label>
         <p className="text-xs text-gray-400 mt-2">
-          Applies before the master volume fader. Gain is clamped to ±12 dB.
-          The WASM engine uses the shared speaker DSP; crossfade overlap may briefly mismatch levels.
+          Order: ReplayGain + pre-amp → EQ → limiter → volume. Tag gain is clamped to ±12 dB, and a
+          gain that would push the tagged peak past full scale is lowered, limiter or not.
+          Crossfade overlap may briefly mismatch levels.
         </p>
       </div>
 
@@ -402,6 +456,13 @@ export const EQPanel: React.FC<EQPanelProps> = ({
               title="Who runs EQ, ReplayGain and the limiter. WASM = dsp_chain.h, the same code on SDL and Web Audio."
             >
               {formatDspEngine(audioOutput)}
+            </dd>
+            <dt className="text-gray-400">Limiter look-ahead</dt>
+            <dd
+              className="font-mono text-purple-300"
+              title="Delay the true-peak limiter adds while it is on (dsp_limiter.h); the Web Audio fallback has none."
+            >
+              {audioOutput.info?.limiterLatency ? formatMs(audioOutput.info.limiterLatency) : '—'}
             </dd>
             <dt className="text-gray-400">Pitch hold</dt>
             <dd

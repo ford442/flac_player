@@ -39,6 +39,28 @@ jobs:
       - run: npm run test:unit
       - run: npm run test:decoder
 
+  # Host-compiled engine / DSP tests (tests/native: limiter ballistics, channel
+  # linking, true-peak ceiling, play ring, engine state ...) and the wasm SIMD
+  # goldens (scalar == SIMD bit-for-bit, stretch, FFT) built with the pinned emsdk.
+  native-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Host native tests (clang, -Wall -Wextra -Werror)
+        run: npm run test:native
+      - name: Install pinned Emscripten
+        run: |
+          EMSDK_VERSION="$(tr -d '[:space:]' < scripts/emsdk-version)"
+          git clone https://github.com/emscripten-core/emsdk.git --depth 1
+          cd emsdk
+          ./emsdk install "$EMSDK_VERSION"
+          ./emsdk activate "$EMSDK_VERSION"
+      - name: WASM DSP goldens
+        run: npm run test:dsp-golden
+
   python-tests:
     runs-on: ubuntu-latest
     steps:
@@ -108,6 +130,7 @@ jobs:
             dsp:
               - 'src/sdl/dsp_chain.h'
               - 'src/sdl/dsp_fft.h'
+              - 'src/sdl/dsp_limiter.h'
               - 'src/sdl/dsp_loudness.h'
               - 'src/sdl/dsp_stretch.h'
               - 'src/dsp/**'
