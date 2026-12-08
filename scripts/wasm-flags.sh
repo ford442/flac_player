@@ -31,6 +31,12 @@
 #                   copy -O3 without measuring), WebGL2 only, 256 MiB heap cap, exceptions
 #                   on because libprojectM throws on a bad preset. No SDL, no -pthread.
 #
+# Warnings: audio-callback and standalone-dsp (first-party C++ only) compile with -Wall -Wextra,
+# the set tests/native already holds to -Werror on the host. They are not -Werror here until a CI
+# log shows the pinned emcc is clean too. Third-party headers come in through -isystem
+# (dsp-third-party.sh) so their warnings stay theirs. resampler (vendored SpeexDSP C) and projectm
+# (libprojectM) are third-party code and take none. Warning flags do not change emitted code.
+#
 # -flto is deliberately in none of them: it is a follow-up on the pin, to be measured on
 # audio-callback and standalone-dsp only, never projectm. --closure 1 breaks the
 # pthread + MODULARIZE glue.
@@ -53,13 +59,14 @@ wasm_profile() {
   local opt=(-O3 -DNDEBUG -msimd128)
   local debug_opt=(-O0 -g -s ASSERTIONS=1 -s SAFE_HEAP=1)
   local audio_cc=(-std=c++17 -fno-exceptions -fno-rtti)
+  local warn=(-Wall -Wextra)
 
   case "$name" in
     audio-callback)
       local initial_mib=64
-      WASM_CODEGEN_FLAGS=("${opt[@]}" "${audio_cc[@]}" -pthread)
+      WASM_CODEGEN_FLAGS=("${opt[@]}" "${audio_cc[@]}" "${warn[@]}" -pthread)
       if [[ "$debug" -eq 1 ]]; then
-        WASM_CODEGEN_FLAGS=("${debug_opt[@]}" "${audio_cc[@]}" -pthread)
+        WASM_CODEGEN_FLAGS=("${debug_opt[@]}" "${audio_cc[@]}" "${warn[@]}" -pthread)
         initial_mib=32
       fi
       WASM_LINK_FLAGS=(
@@ -74,7 +81,7 @@ wasm_profile() {
       ;;
     standalone-dsp)
       [[ "$debug" -eq 0 ]] || { echo "wasm_profile: standalone-dsp has no --debug" >&2; return 1; }
-      WASM_CODEGEN_FLAGS=("${opt[@]}" "${audio_cc[@]}" -fno-threadsafe-statics)
+      WASM_CODEGEN_FLAGS=("${opt[@]}" "${audio_cc[@]}" "${warn[@]}" -fno-threadsafe-statics)
       # Memory budget (growth stays off, so this is all the module ever has):
       #   ~0.70 MiB static data (scratch, FFT tables, the stretch stage's input copy)
       #   0.06 MiB stack

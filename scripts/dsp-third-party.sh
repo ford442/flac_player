@@ -61,6 +61,6 @@ dsp_third_party_fetch() {
   )
   DSP_THIRD_PARTY_INCLUDES=()
   local dir
-  for dir in "${DSP_THIRD_PARTY_DIRS[@]}"; do DSP_THIRD_PARTY_INCLUDES+=(-I"$dir"); done
+  for dir in "${DSP_THIRD_PARTY_DIRS[@]}"; do DSP_THIRD_PARTY_INCLUDES+=(-isystem "$dir"); done
   echo "dsp third-party: signalsmith-stretch $SIGNALSMITH_STRETCH_VERSION, signalsmith-linear $SIGNALSMITH_LINEAR_VERSION"
 }
