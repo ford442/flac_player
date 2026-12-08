@@ -7,7 +7,6 @@
  *   fetched; ID3v2 / RIFF / others parse from a bounded header window.
  */
 
-import { parseBlob, parseBuffer, selectCover } from 'music-metadata';
 import type { IAudioMetadata } from 'music-metadata';
 import { fetchRangeBytes } from './rangeFetch';
 import { parseReplayGainFromCommon, type ReplayGainTags } from './replayGain';
@@ -66,7 +65,11 @@ const FLAC_VORBIS_COMMENT = 4;
 const FLAC_PICTURE = 6;
 const FLAC_MAX_BLOCKS = 128;
 
-function toTrackMetadata(meta: IAudioMetadata): TrackMetadata {
+/** music-metadata is ~250 KiB minified; it loads when the first file is parsed, not at start. */
+const loadMusicMetadata = () => import(/* webpackChunkName: "tag-parser" */ 'music-metadata');
+
+async function toTrackMetadata(meta: IAudioMetadata): Promise<TrackMetadata> {
+  const { selectCover } = await loadMusicMetadata();
   const { common, format } = meta;
   const cover = selectCover(common.picture);
   const gain = parseReplayGainFromCommon(common);
@@ -96,6 +99,7 @@ function toTrackMetadata(meta: IAudioMetadata): TrackMetadata {
 
 /** Parse a local file; `parseBlob` only slices what it needs. */
 export async function loadLocalTrackMetadata(file: Blob): Promise<TrackMetadata> {
+  const { parseBlob } = await loadMusicMetadata();
   return toTrackMetadata(await parseBlob(file));
 }
 
@@ -209,7 +213,8 @@ export function id3v2TagLength(head: Uint8Array): number {
 async function loadFlac(src: ByteSource, totalSize: number | null): Promise<TrackMetadata | null> {
   const flac = await readFlacMetadataBlocks(src);
   if (!flac) return null;
-  const meta = toTrackMetadata(await parseBuffer(flac.bytes, { mimeType: 'audio/flac' }, { skipPostHeaders: true }));
+  const { parseBuffer } = await loadMusicMetadata();
+  const meta = await toTrackMetadata(await parseBuffer(flac.bytes, { mimeType: 'audio/flac' }, { skipPostHeaders: true }));
   // The parser only saw the trimmed metadata, so its bitrate is meaningless; recompute from the real file size.
   const { duration } = meta.specs;
   meta.specs.bitrate =
@@ -231,7 +236,8 @@ async function loadHeaderWindow(src: ByteSource, path?: string): Promise<TrackMe
   }
   const bytes = want > head.length ? await src.read(0, want) : head;
 
-  const meta = toTrackMetadata(
+  const { parseBuffer } = await loadMusicMetadata();
+  const meta = await toTrackMetadata(
     await parseBuffer(bytes, path ? { path } : undefined, { skipPostHeaders: true })
   );
   // Without the whole file, only WAV derives duration/bitrate from its header alone;
@@ -298,31 +304,5 @@ export async function loadRemoteTrackMetadata(
   }
 }
 
-// ─── Display helpers ────────────────────────────────────────────────────────
-
-export function formatChannelCount(channels: number): string {
-  if (channels === 1) return 'Mono';
-  if (channels === 2) return 'Stereo';
-  return `${channels}ch`;
-}
-
-export function formatDuration(seconds?: number): string | undefined {
-  if (!seconds || !isFinite(seconds) || seconds <= 0) return undefined;
-  const rounded = Math.floor(seconds);
-  const mins = Math.floor(rounded / 60);
-  const secs = rounded % 60;
-  return `${mins}:${secs.toString().padStart(2, '0')}`;
-}
-
-/** Short badge labels, e.g. ['FLAC', '44.1 kHz', '16-bit', 'Stereo', '987 kbps']. */
-export function formatSpecBadges(specs: TrackSpecs | null | undefined): string[] {
-  if (!specs) return [];
-  const out: string[] = [];
-  const format = specs.container ?? specs.codec;
-  if (format) out.push(format);
-  if (specs.sampleRate) out.push(`${(specs.sampleRate / 1000).toFixed(1)} kHz`);
-  if (specs.bitsPerSample) out.push(`${specs.bitsPerSample}-bit`);
-  if (specs.channels) out.push(formatChannelCount(specs.channels));
-  if (specs.bitrate) out.push(`${Math.round(specs.bitrate / 1000)} kbps`);
-  return out;
-}
+// Display helpers live in trackMetadataFormat.ts (page code imports them without the parser).
+export { formatChannelCount, formatDuration, formatSpecBadges } from './trackMetadataFormat';

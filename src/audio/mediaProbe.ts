@@ -250,7 +250,7 @@ export function readProbeMetadata(probe: MediaProbe, signal?: AbortSignal): Prom
     const created: SharedTask<TrackMetadata | null> = new SharedTask(
       async (taskSignal) => {
         // Loaded on demand: music-metadata stays out of a start that needs no tags.
-        const { loadRemoteTrackMetadata } = await import('../utils/trackMetadata');
+        const { loadRemoteTrackMetadata } = await import(/* webpackChunkName: "tag-parser" */ '../utils/trackMetadata');
         return loadRemoteTrackMetadata(probe.url, taskSignal, { bytes: probe.head, total: probe.size });
       },
       () => { if (metadataTasks.get(probe) === created) metadataTasks.delete(probe); },

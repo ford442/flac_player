@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
-import { METER_HZ, reduceRms } from '../gpu-chores';
+import { METER_HZ } from '../gpu-chores/constants';
+import { reduceRms } from '../gpu-chores/reduce';
 import type { GpuChoreBackend } from '../gpu-chores';
 import { formatTime } from '../utils/audioUtils';
 import { sliderKeyValue } from '../utils/sliderKeys';

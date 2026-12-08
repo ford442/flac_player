@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { routePath } from '../utils/publicPath';
 import { fetchSong } from '../api/songApi';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
@@ -23,17 +23,18 @@ import { TrackOverviewProvider } from './PlaybackScrubber';
 import { MediaSessionBridge } from './MediaSessionBridge';
 import { VisualizerShell } from './VisualizerShell';
 import { PlayerToasts } from './Toast';
-import { KeyboardHelpModal } from './KeyboardHelpModal';
 import { PlayerFallbackView } from './PlayerFallbackView';
-import { EmbedPlayerView } from './EmbedPlayerView';
 import { IS_PROJECTM_EMBED } from '../utils/embedMode';
 import { getInitialVisualizerAesthetic, VisualizerAesthetic } from '../utils/visualizerMode';
 import { clearTrackCache } from '../storage/trackCache';
-import { ListeningRoomPanel } from './ListeningRoomPanel';
 import { appBasePath, getCurrentRoomId, loadHostToken } from '../listening/roomSession';
 import { isShareableTrackId, useListeningRoomBridge } from '../listening/useListeningRoomBridge';
 import type { LibraryViewMode, RoomBadge, ViewTab } from './player-fallback/types';
 import './Player.css';
+
+const KeyboardHelpModal = lazy(() => import(/* webpackChunkName: "keyboard-help" */ './KeyboardHelpModal').then((m) => ({ default: m.KeyboardHelpModal })));
+const EmbedPlayerView = lazy(() => import(/* webpackChunkName: "embed-view" */ './EmbedPlayerView').then((m) => ({ default: m.EmbedPlayerView })));
+const ListeningRoomPanel = lazy(() => import(/* webpackChunkName: "room-panel" */ './ListeningRoomPanel').then((m) => ({ default: m.ListeningRoomPanel })));
 
 const getSharedPlaylistId = (): string | null => {
   const params = new URLSearchParams(window.location.search);
@@ -211,7 +212,9 @@ export const Player: React.FC = () => {
   };
   useKeyboardShortcuts(shortcutHandlers);
   const helpModal = showHelp && (
-    <KeyboardHelpModal shortcuts={listShortcuts(shortcutHandlers)} onClose={() => setShowHelp(false)} />
+    <Suspense fallback={null}>
+      <KeyboardHelpModal shortcuts={listShortcuts(shortcutHandlers)} onClose={() => setShowHelp(false)} />
+    </Suspense>
   );
 
   const isDraggingFile = useGlobalFileDrop(actions.addFiles);
@@ -229,19 +232,21 @@ export const Player: React.FC = () => {
   };
 
   const roomPanel = (
-    <ListeningRoomPanel
-      room={room}
-      onCopyLink={() => { void room.copyJoinLink(); }}
-      onLeave={room.leaveRoom}
-      onResync={room.requestResync}
-      onStartListening={room.unlockAudio}
-      onDismissEnded={room.dismissEnded}
-    />
+    <Suspense fallback={null}>
+      <ListeningRoomPanel
+        room={room}
+        onCopyLink={() => { void room.copyJoinLink(); }}
+        onLeave={room.leaveRoom}
+        onResync={room.requestResync}
+        onStartListening={room.unlockAudio}
+        onDismissEnded={room.dismissEnded}
+      />
+    </Suspense>
   );
 
   let view: React.ReactNode;
   if (IS_PROJECTM_EMBED) {
-    view = <EmbedPlayerView />;
+    view = <Suspense fallback={null}><EmbedPlayerView /></Suspense>;
   } else if (!showHtmlFallback) {
     view = (
       <>

@@ -1,13 +1,15 @@
-import React, { useId } from 'react';
+import React, { Suspense, lazy, useId } from 'react';
 import type { SortBy, TagInfo } from '../../types/library';
 import { FileDropZone } from '../FileDropZone';
-import { LocalFoldersPanel } from '../library/LocalFoldersPanel';
 import type { StorageSourceFilter } from '../../hooks/useLibraryState';
 import { UrlLoader } from '../UrlLoader';
 import { FAST_STORAGE_HOST } from '../../utils/audioUtils';
 import { useActions } from '../PlayerActionsContext';
 import { useQueue } from '../../player/selectors';
 import { ViewTab } from './types';
+
+// Folder scanning (Dexie rows, File System Access) is only needed once the panel is used.
+const LocalFoldersPanel = lazy(() => import(/* webpackChunkName: "local-folders" */ '../library/LocalFoldersPanel').then((m) => ({ default: m.LocalFoldersPanel })));
 
 export interface PlayerFallbackSidebarProps {
   activeTab: ViewTab;
@@ -121,7 +123,9 @@ export const PlayerFallbackSidebar: React.FC<PlayerFallbackSidebarProps> = ({
       </div>
 
       <div className="p-4 border-t border-white/10">
-        <LocalFoldersPanel />
+        <Suspense fallback={null}>
+          <LocalFoldersPanel />
+        </Suspense>
       </div>
 
       <div className="p-4 border-t border-white/10">

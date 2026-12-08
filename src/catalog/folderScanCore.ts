@@ -46,7 +46,7 @@ const BATCH = 50;
 /** Tags and stream info from music-metadata; a file it cannot parse still gets a row. */
 export const readTags: TagReader = async (file) => {
   try {
-    const { parseBlob } = await import('music-metadata');
+    const { parseBlob } = await import(/* webpackChunkName: "tag-parser" */ 'music-metadata');
     const meta = await parseBlob(file, { skipCovers: true });
     const { common, format } = meta;
     return {

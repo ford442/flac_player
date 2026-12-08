@@ -1,7 +1,9 @@
-import React from 'react';
-import { QueuePanel } from '../QueuePanel';
+import React, { Suspense, lazy } from 'react';
 import { useActions } from '../PlayerActionsContext';
 import { useQueue, useTransport } from '../../player/selectors';
+
+// Closed it renders nothing, so its code loads on first open.
+const QueuePanel = lazy(() => import(/* webpackChunkName: "queue-panel" */ '../QueuePanel').then((m) => ({ default: m.QueuePanel })));
 
 /** QueuePanel bound to the player store; used by the queue drawer and the queue tab. */
 export const PlayerQueuePanel: React.FC<{ isOpen: boolean; onClose: () => void }> = ({ isOpen, onClose }) => {
@@ -12,7 +14,9 @@ export const PlayerQueuePanel: React.FC<{ isOpen: boolean; onClose: () => void }
   const loadingTrackId = useTransport((t) => t.loadingTrackId);
   const prebufferingNext = useTransport((t) => t.prebufferingNext);
   const actions = useActions();
+  if (!isOpen) return null;
   return (
+    <Suspense fallback={null}>
     <QueuePanel
       queue={queue} currentIndex={currentIndex} loadingTrackId={loadingTrackId} prebufferingNext={prebufferingNext}
       isOpen={isOpen} onClose={onClose}
@@ -23,5 +27,6 @@ export const PlayerQueuePanel: React.FC<{ isOpen: boolean; onClose: () => void }
       onReorderQueue={actions.reorderQueue}
       shuffle={shuffle} repeatMode={repeatMode} onToggleRepeat={actions.cycleRepeat}
     />
+    </Suspense>
   );
 };

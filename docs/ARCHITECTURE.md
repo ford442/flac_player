@@ -268,6 +268,26 @@ Key endpoints: `GET /api/songs`, `POST /api/songs/{id}/play`, `POST /api/share`,
 
 CI runs `npm run verify:wasm` against `public/wasm-source.sha256`. Production webpack uses `--env skipWasm=true` and copies prebuilt binaries.
 
+### Bundle budget
+
+The production entry chunk (`bundle.<hash>.js`, the script `dist/index.html` loads first) has a ceiling of
+500 KiB, checked in CI by `npm run check:bundle` (`BUNDLE_BUDGET_KIB` overrides it locally). Tailwind and the
+component CSS are extracted to `styles.<hash>.css` in production (style-loader stays in development for HMR).
+Everything that is not needed to show the library and start playback loads on demand with `React.lazy` /
+`import()` and a `webpackChunkName`: the visualizer renderers (`shader-gui`), projectM (`projectm-host`), the
+generate / convert / settings / playlists tabs, the queue drawer, the tag editor, the keyboard help, room panel
+and embed view, the tag parser (`music-metadata`, `tag-parser`), the local-folders panel and the WebGPU compute
+chores. Remaining unnamed chunks take their module path as their name (`optimization.chunkIds: 'named'`).
+Webpack only transpiles (`ts-loader` `transpileOnly`); a type error fails `npm run typecheck`, not the build.
+
+### Type-checking
+
+`npm run typecheck` is `tsc -b` over `tsconfig.json`'s references: one project per runtime, so a DOM global in a
+worker, a Node global in page code or a type error in a test or config fails the check. `tsconfig.base.json`
+holds the shared options. `tsconfig.worker.json` lists the files its entry points import (project references
+need every imported file in `include`; tsc says which one is missing). Nothing is emitted for use: declaration
+output and build info go to `node_modules/.cache/tsc`.
+
 ## Cross-origin isolation
 
 Required for SharedArrayBuffer and the `sdl` WASM engine (disabled in the picker without it). The regular worklet ring falls back to `postMessage`, and analysis-ring consumers fall back to the `AnalyserNode`. Streaming and projectM work without cross-origin isolation. Every deploy target's headers are in `docs/DEPLOYMENT.md`:

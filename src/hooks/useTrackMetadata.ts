@@ -1,10 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getPersistedMetadata, persistMetadata } from '../storage/metadataCache';
 import { probeTrackMetadata, resetMediaProbeCache } from '../audio/mediaProbe';
-import {
-  loadLocalTrackMetadata,
-  type TrackMetadata,
-} from '../utils/trackMetadata';
+import type { TrackMetadata } from '../utils/trackMetadata';
 
 export interface TrackMetadataSource {
   /** Stable per-track key (library id or URL). */
@@ -42,6 +39,7 @@ async function loadUncached(source: TrackMetadataSource): Promise<TrackMetadata 
 
   if (ownsFile(url, file)) {
     // Local files are cheap to re-parse and their key is per-load, so never persisted.
+    const { loadLocalTrackMetadata } = await import(/* webpackChunkName: "tag-parser" */ '../utils/trackMetadata');
     return loadLocalTrackMetadata(file);
   }
   if (!url || !/^https?:/i.test(url)) return null;

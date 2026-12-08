@@ -1,7 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import type { PlaylistTrack } from '../types/library';
-import { GenerationPanel } from './GenerationPanel';
-import { ConvertPanel } from './ConvertPanel';
 import type { PlaylistsController } from '../types/playlist';
 import type { AudioSettingsHook } from '../hooks/useAudioSettings';
 import type { LibraryState } from '../hooks/useLibraryState';
@@ -10,10 +8,18 @@ import { PlayerFallbackHeader } from './player-fallback/PlayerFallbackHeader';
 import { PlayerFallbackSidebar } from './player-fallback/PlayerFallbackSidebar';
 import { PlayerFallbackLibraryTab } from './player-fallback/PlayerFallbackLibraryTab';
 import { PlayerFallbackNowPlayingTab } from './player-fallback/PlayerFallbackNowPlayingTab';
-import { PlayerFallbackPlaylistsTab } from './player-fallback/PlayerFallbackPlaylistsTab';
-import { PlayerFallbackSettingsTab } from './player-fallback/PlayerFallbackSettingsTab';
 import { PlayerFallbackTransportBar } from './player-fallback/PlayerFallbackTransportBar';
 import { PlayerQueuePanel } from './player-fallback/PlayerQueuePanel';
+
+const PlayerFallbackPlaylistsTab = lazy(() =>
+  import(/* webpackChunkName: "tab-playlists" */ './player-fallback/PlayerFallbackPlaylistsTab')
+    .then((m) => ({ default: m.PlayerFallbackPlaylistsTab })));
+const PlayerFallbackSettingsTab = lazy(() =>
+  import(/* webpackChunkName: "tab-settings" */ './player-fallback/PlayerFallbackSettingsTab')
+    .then((m) => ({ default: m.PlayerFallbackSettingsTab })));
+// Opened from their own tabs; ffmpeg glue and the generation client stay out of the entry chunk.
+const GenerationPanel = lazy(() => import(/* webpackChunkName: "generation-panel" */ './GenerationPanel').then((m) => ({ default: m.GenerationPanel })));
+const ConvertPanel = lazy(() => import(/* webpackChunkName: "convert-panel" */ './ConvertPanel').then((m) => ({ default: m.ConvertPanel })));
 import { RoomBadge, ViewTab, LibraryViewMode } from './player-fallback/types';
 
 /**
@@ -138,41 +144,49 @@ export const PlayerFallbackView: React.FC<PlayerFallbackViewProps> = ({
           )}
 
           {activeTab === 'playlists' && (
-            <PlayerFallbackPlaylistsTab playlists={playlists} />
+            <Suspense fallback={null}>
+              <PlayerFallbackPlaylistsTab playlists={playlists} />
+            </Suspense>
           )}
 
           {activeTab === 'generate' && (
             <div className="flex-1 overflow-auto p-6">
-              <GenerationPanel
-                variationTrack={variationTrack}
-                onVariationConsumed={() => setVariationTrack(null)}
-                onCompleted={onGenerationCompleted}
-              />
+              <Suspense fallback={null}>
+                <GenerationPanel
+                  variationTrack={variationTrack}
+                  onVariationConsumed={() => setVariationTrack(null)}
+                  onCompleted={onGenerationCompleted}
+                />
+              </Suspense>
             </div>
           )}
 
           {activeTab === 'convert' && (
             <div className="flex-1 overflow-auto p-6">
-              <ConvertPanel />
+              <Suspense fallback={null}>
+                <ConvertPanel />
+              </Suspense>
             </div>
           )}
 
           {activeTab === 'settings' && (
-            <PlayerFallbackSettingsTab
-              eqGains={audio.eqGains} setEQBandGain={audio.setEQBandGain} resetEQ={audio.resetEQ}
-              playbackRate={audio.playbackRate} setPlaybackRate={audio.setPlaybackRate}
-              preservePitch={audio.preservePitch} setPreservePitch={audio.setPreservePitch}
-              gaplessMode={audio.gaplessMode} setGaplessMode={audio.setGaplessMode}
-              crossfadeMs={audio.crossfadeMs} setCrossfadeMs={audio.setCrossfadeMs}
-              replayGainMode={audio.replayGainMode} setReplayGainMode={audio.setReplayGainMode}
-              replayGainLimiter={audio.replayGainLimiter} setReplayGainLimiter={audio.setReplayGainLimiter}
-              replayGainPreampDb={audio.replayGainPreampDb} setReplayGainPreampDb={audio.setReplayGainPreampDb}
-              replayGainUntaggedPreampDb={audio.replayGainUntaggedPreampDb}
-              setReplayGainUntaggedPreampDb={audio.setReplayGainUntaggedPreampDb}
-              latencyMode={audio.latencyMode} setLatencyMode={audio.setLatencyMode}
-              audioOutput={audioOutput}
-              onClearCache={onClearCache}
-            />
+            <Suspense fallback={null}>
+              <PlayerFallbackSettingsTab
+                eqGains={audio.eqGains} setEQBandGain={audio.setEQBandGain} resetEQ={audio.resetEQ}
+                playbackRate={audio.playbackRate} setPlaybackRate={audio.setPlaybackRate}
+                preservePitch={audio.preservePitch} setPreservePitch={audio.setPreservePitch}
+                gaplessMode={audio.gaplessMode} setGaplessMode={audio.setGaplessMode}
+                crossfadeMs={audio.crossfadeMs} setCrossfadeMs={audio.setCrossfadeMs}
+                replayGainMode={audio.replayGainMode} setReplayGainMode={audio.setReplayGainMode}
+                replayGainLimiter={audio.replayGainLimiter} setReplayGainLimiter={audio.setReplayGainLimiter}
+                replayGainPreampDb={audio.replayGainPreampDb} setReplayGainPreampDb={audio.setReplayGainPreampDb}
+                replayGainUntaggedPreampDb={audio.replayGainUntaggedPreampDb}
+                setReplayGainUntaggedPreampDb={audio.setReplayGainUntaggedPreampDb}
+                latencyMode={audio.latencyMode} setLatencyMode={audio.setLatencyMode}
+                audioOutput={audioOutput}
+                onClearCache={onClearCache}
+              />
+            </Suspense>
           )}
         </main>
       </div>

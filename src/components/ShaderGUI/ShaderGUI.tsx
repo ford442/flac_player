@@ -37,7 +37,7 @@ import { VolumeSlider } from './VolumeSlider';
 import { useBeatDetection } from '../../hooks/useBeatDetection';
 import { useLiveGpuSpectrum } from '../../hooks/useLiveGpuSpectrum';
 import { ownsFile, useTrackMetadata } from '../../hooks/useTrackMetadata';
-import { formatSpecBadges } from '../../utils/trackMetadata';
+import { formatSpecBadges } from '../../utils/trackMetadataFormat';
 import { amplitudesToAnalyserBytes, resolveSpectrumSource } from '../../visuals/spectrumSource';
 import './ShaderGUI.layout.css';
 import './ShaderGUI.overlays.css';

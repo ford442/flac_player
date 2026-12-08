@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { ShaderGUI, ShaderGUIProps } from './ShaderGUI/ShaderGUI';
-import { ProjectMHost } from './ProjectMHost';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import type { ShaderGUIProps } from './ShaderGUI/ShaderGUI';
 import { useBeatDetection } from '../hooks/useBeatDetection';
 import { useAnalyser } from '../player/selectors';
 import {
@@ -10,6 +9,11 @@ import {
   shouldLimitShaderGpu,
 } from '../utils/visualizerMode';
 import './VisualizerShell.css';
+
+// The renderers (WebGPU, WebGL2, Canvas2D, gpu-chores) and the projectM host are the
+// largest part of the app and only matter once a track is playing: their own chunks.
+const ShaderGUI = lazy(() => import(/* webpackChunkName: "shader-gui" */ './ShaderGUI/ShaderGUI').then((m) => ({ default: m.ShaderGUI })));
+const ProjectMHost = lazy(() => import(/* webpackChunkName: "projectm-host" */ './ProjectMHost').then((m) => ({ default: m.ProjectMHost })));
 
 export interface VisualizerShellProps extends ShaderGUIProps {
   aesthetic: VisualizerAesthetic;
@@ -76,11 +80,13 @@ export const VisualizerShell: React.FC<VisualizerShellProps> = ({
 
       {effectiveAesthetic === 'projectm' && showProjectM && (
         <div className="visualizer-shell__projectm">
-          <ProjectMHost
-            beatPhase={beatPhase}
-            beatSyncPresets={beatSync}
-            onFailed={handleProjectMFailed}
-          />
+          <Suspense fallback={null}>
+            <ProjectMHost
+              beatPhase={beatPhase}
+              beatSyncPresets={beatSync}
+              onFailed={handleProjectMFailed}
+            />
+          </Suspense>
           <label className="visualizer-shell__beat-toggle">
             <input
               type="checkbox"
@@ -94,20 +100,24 @@ export const VisualizerShell: React.FC<VisualizerShellProps> = ({
 
       {showShader && (
         <div className={`visualizer-shell__shader${limitGpu ? ' visualizer-shell__shader--lite' : ''}`}>
-          <ShaderGUI
-            {...shaderProps}
-            controlsOnly={controlsOnly}
-          />
+          <Suspense fallback={null}>
+            <ShaderGUI
+              {...shaderProps}
+              controlsOnly={controlsOnly}
+            />
+          </Suspense>
         </div>
       )}
 
       {effectiveAesthetic === 'split' && showProjectM && (
         <div className="visualizer-shell__projectm">
-          <ProjectMHost
-            beatPhase={beatPhase}
-            beatSyncPresets={beatSync}
-            onFailed={handleProjectMFailed}
-          />
+          <Suspense fallback={null}>
+            <ProjectMHost
+              beatPhase={beatPhase}
+              beatSyncPresets={beatSync}
+              onFailed={handleProjectMFailed}
+            />
+          </Suspense>
           <label className="visualizer-shell__beat-toggle">
             <input
               type="checkbox"

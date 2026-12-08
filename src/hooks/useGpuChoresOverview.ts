@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { runChore } from '../gpu-chores';
 import type { DecodedPcmView, GpuChoreBackend, GpuChoreBreadcrumb } from '../gpu-chores';
-import { getLastGpuChoreBreadcrumb } from '../gpu-chores';
 
 export interface GpuChoresOverviewState {
   minmax: Float32Array | null;
@@ -55,6 +53,8 @@ export function useGpuChoresOverview(args: {
 
     void (async () => {
       try {
+        // The dispatcher (and the worker client behind it) loads with the first decoded track.
+        const { runChore, getLastGpuChoreBreadcrumb } = await import(/* webpackChunkName: "gpu-chores" */ '../gpu-chores');
         const result = await runChore({
           kind: 'peak_pyramid',
           pcm,
