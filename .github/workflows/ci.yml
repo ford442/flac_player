@@ -44,7 +44,7 @@ jobs:
       - run: npm run test:decoder
 
   # Host-compiled engine / DSP tests (tests/native: limiter ballistics, channel
-  # linking, true-peak ceiling, play ring, engine state ...) and the wasm SIMD
+  # linking, true-peak ceiling, the two-deck mixer and sinc converter ...) and the wasm SIMD
   # goldens (scalar == SIMD bit-for-bit, stretch, FFT) built with the pinned emsdk.
   native-tests:
     runs-on: ubuntu-latest
@@ -106,7 +106,7 @@ jobs:
   # Rebuild WASM on PRs and pushes to main that touch a WASM graph and fail if
   # committed artifacts differ (a direct push to main can't silently stale them).
   # Emscripten is pinned (scripts/emsdk-version), so an unchanged graph rebuilds
-  # bit-identically; a pin bump rebuilds all four.
+  # bit-identically; a pin bump rebuilds both.
   wasm-build:
     runs-on: ubuntu-latest
     steps:
@@ -122,21 +122,8 @@ jobs:
               - 'scripts/emsdk-env.sh'
               - 'scripts/wasm-flags.sh'
               - '.github/workflows/ci.yml'
-            sdl:
-              - 'src/sdl/**'
-              - 'scripts/build-wasm.sh'
-              - 'scripts/wasm-source-hash.sh'
-              - 'scripts/update-wasm-source-hash.sh'
-            resampler:
-              - 'src/resampler/**'
-              - 'scripts/build-resampler-wasm.sh'
-              - 'scripts/resampler-source-hash.sh'
             dsp:
-              - 'src/sdl/dsp_chain.h'
-              - 'src/sdl/dsp_fft.h'
-              - 'src/sdl/dsp_limiter.h'
-              - 'src/sdl/dsp_loudness.h'
-              - 'src/sdl/dsp_stretch.h'
+              - 'src/engine/**'
               - 'src/dsp/**'
               - 'scripts/build-dsp-wasm.sh'
               - 'scripts/dsp-source-hash.sh'
@@ -151,45 +138,33 @@ jobs:
         env:
           PIN: ${{ steps.changes.outputs.pin }}
           TOOLCHAIN: ${{ steps.changes.outputs.toolchain }}
-          SDL: ${{ steps.changes.outputs.sdl }}
-          RESAMPLER: ${{ steps.changes.outputs.resampler }}
           DSP: ${{ steps.changes.outputs.dsp }}
           PROJECTM: ${{ steps.changes.outputs.projectm }}
         run: |
           any() { for v in "$@"; do [ "$v" = true ] && { echo true; return; }; done; echo false; }
-          echo "sdl=$(any "$TOOLCHAIN" "$SDL")" >> "$GITHUB_OUTPUT"
-          echo "resampler=$(any "$TOOLCHAIN" "$RESAMPLER")" >> "$GITHUB_OUTPUT"
           echo "dsp=$(any "$TOOLCHAIN" "$DSP")" >> "$GITHUB_OUTPUT"
           # projectM is slow (libprojectM CMake build): only its own sources, the flag
           # profiles (its hash covers wasm-flags.sh) or a pin bump.
           echo "projectm=$(any "$PIN" "$PROJECTM")" >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
       - name: Install pinned Emscripten
-        if: steps.targets.outputs.sdl == 'true' || steps.targets.outputs.resampler == 'true' || steps.targets.outputs.dsp == 'true' || steps.targets.outputs.projectm == 'true'
+        if: steps.targets.outputs.dsp == 'true' || steps.targets.outputs.projectm == 'true'
         run: |
           EMSDK_VERSION="$(tr -d '[:space:]' < scripts/emsdk-version)"
           git clone https://github.com/emscripten-core/emsdk.git --depth 1
           cd emsdk
           ./emsdk install "$EMSDK_VERSION"
           ./emsdk activate "$EMSDK_VERSION"
-      - name: Build SDL3 playback WASM
-        if: steps.targets.outputs.sdl == 'true'
-        run: npm run build:wasm
-      - name: Build SpeexDSP resampler WASM
-        if: steps.targets.outputs.resampler == 'true'
-        run: npm run build:wasm:resampler
-      - name: Build DSP chain WASM
+      - name: Build DSP chain + engine WASM
         if: steps.targets.outputs.dsp == 'true'
         run: npm run build:wasm:dsp
       - name: Build projectM host WASM
         if: steps.targets.outputs.projectm == 'true'
         run: npm run build:projectm
       - name: Check for uncommitted WASM output
-        if: steps.targets.outputs.sdl == 'true' || steps.targets.outputs.resampler == 'true' || steps.targets.outputs.dsp == 'true' || steps.targets.outputs.projectm == 'true'
+        if: steps.targets.outputs.dsp == 'true' || steps.targets.outputs.projectm == 'true'
         run: |
-          dirty="$(git status --porcelain -- public/sdl-audio.js public/sdl-audio.wasm public/wasm-source.sha256 \
-            public/speex-resampler.js public/speex-resampler.wasm public/resampler-source.sha256 \
-            public/dsp-chain.js public/dsp-chain.wasm public/dsp-source.sha256 \
+          dirty="$(git status --porcelain -- public/dsp-chain.js public/dsp-chain.wasm public/dsp-source.sha256 \
             public/projectm/)"
           if [ -n "$dirty" ]; then
             echo "$dirty"

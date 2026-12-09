@@ -9,7 +9,7 @@
 #include <vector>
 
 #include "native_test.h"
-#include "../../src/sdl/dsp_chain.h"
+#include "../../src/engine/dsp_chain.h"
 
 namespace {
 

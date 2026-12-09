@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Third-party headers compiled into public/dsp-chain.wasm (src/sdl/dsp_stretch.h).
+# Third-party headers compiled into public/dsp-chain.wasm (src/engine/dsp_stretch.h).
 # Source it from a build script, then pass "${DSP_THIRD_PARTY_INCLUDES[@]}" to em++
 # (DSP_THIRD_PARTY_DIRS holds the bare directories, for CMake):
 #
 #   PROJECT_ROOT="$PROJECT_ROOT" source "$SCRIPT_DIR/dsp-third-party.sh"
 #   dsp_third_party_fetch
 #
-# Both are MIT, header-only, pinned by release tarball SHA-256 (the SpeexDSP
-# pattern in build-resampler-wasm.sh) and unpacked under .build/dsp-third-party/.
+# Both are MIT, header-only, pinned by release tarball SHA-256 and unpacked under
+# .build/dsp-third-party/.
 # This file is part of the dsp-chain source hash (scripts/dsp-source-hash.sh), so a
 # pin change is a stale artifact until public/dsp-chain.* is rebuilt.
 #

@@ -4,8 +4,8 @@
 //   ReplayGain + pre-amp -> pitch hold (dsp_stretch.h) -> EQ -> limiter (dsp_limiter.h) -> volume
 //
 // compiled into public/dsp-chain.wasm and run by the `dsp-chain` AudioWorklet on
-// the shared graph (src/dsp/dsp_wasm_entry.cpp). The `sdl` engine plays into
-// that graph too (#268), so this is the one build.
+// the shared graph (src/dsp/dsp_wasm_entry.cpp). Both outputs (the engine and
+// native streaming) play into that graph, so this is the one build.
 //
 // The limiter sits after the EQ so EQ boosts cannot push the output past its
 // ceiling, and before the volume so turning the volume down lowers the level

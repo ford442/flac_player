@@ -1,4 +1,4 @@
-// Pitch-hold golden for dsp_chain.h's stretch stage (src/sdl/dsp_stretch.h),
+// Pitch-hold golden for dsp_chain.h's stretch stage (src/engine/dsp_stretch.h),
 // built with the standalone-dsp codegen (wasm32, -msimd128) and run under node:
 //   npm run test:dsp-golden
 //
@@ -49,7 +49,7 @@ void operator delete(void* ptr) noexcept {
 }
 void operator delete(void* ptr, size_t) noexcept { operator delete(ptr); }
 
-#include "../../src/sdl/dsp_chain.h"
+#include "../../src/engine/dsp_chain.h"
 
 #if !defined(__wasm_simd128__)
 #error "build with -msimd128"

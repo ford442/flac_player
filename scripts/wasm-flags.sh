@@ -3,45 +3,38 @@
 #
 #   PROJECT_ROOT="$PROJECT_ROOT" source "$SCRIPT_DIR/emsdk-env.sh"
 #   source "$SCRIPT_DIR/wasm-flags.sh"
-#   wasm_profile audio-callback [--debug]
+#   wasm_profile standalone-dsp
 #   em++ src.cpp "${WASM_FLAGS[@]}" -s EXPORTED_FUNCTIONS=... -o out.js
 #
 # wasm_profile NAME sets, and prints one line naming the emsdk release and profile:
-#   WASM_CODEGEN_FLAGS  what changes the emitted code (-O, -std, -msimd128, -pthread,
-#                       exceptions/RTTI). Standalone tools (the DSP golden) take only these.
+#   WASM_CODEGEN_FLAGS  what changes the emitted code (-O, -std, -msimd128, exceptions/RTTI).
+#                       Standalone tools (the DSP golden) take only these.
 #   WASM_LINK_FLAGS     heap, stack, ENVIRONMENT, glue shape.
 #   WASM_FLAGS          both, for a one-step em++/emcc build.
 # Export lists, sources and output names stay in each build script, next to the C ABI
-# they mirror (audio_engine.cpp EMSCRIPTEN_KEEPALIVE, dsp_wasm_entry.cpp, ...).
+# they mirror (dsp_wasm_entry.cpp, projectm_host.cpp).
 #
 # Profiles
-#   audio-callback  the engine graph (public/sdl-audio.*): -O3 -DNDEBUG -msimd128,
-#                   C++17 without exceptions/RTTI, -pthread (only to make wasmMemory a
-#                   SharedArrayBuffer for the worklet's Atomics; no thread is started, so
-#                   no PTHREAD_POOL_SIZE), 64 MiB -> 512 MiB growable heap, 64 KiB stack.
-#   standalone-dsp  public/dsp-chain.*: the audio-callback codegen plus
-#                   -fno-threadsafe-statics, STANDALONE_WASM (empty import object so the
-#                   worklet instantiates the raw .wasm), 6 MiB memory, growth off, 64 KiB
-#                   stack. dsp_chain.h is compiled by this profile only (the `sdl` engine
-#                   plays into the dsp-chain worklet since #268).
-#   resampler       public/speex-resampler.* (C): -O3 -DNDEBUG -msimd128, 4 MiB -> 16 MiB
-#                   growable heap. ENVIRONMENT keeps `node`: tests/resampler.test.ts loads
-#                   the glue there.
+#   standalone-dsp  public/dsp-chain.*: -O3 -DNDEBUG -msimd128, C++17 without
+#                   exceptions/RTTI, -fno-threadsafe-statics, STANDALONE_WASM (empty import
+#                   object so the worklets and the engine worker instantiate the raw .wasm),
+#                   6 MiB memory, growth off, 64 KiB stack. It is the only build of
+#                   src/engine/*.h: the speaker DSP chain, the engine's two-deck mixer and its
+#                   sinc converters, each role in its own instance of the one module.
 #   projectm        public/projectm/projectm-host.*: -O2 (not on the audio callback; do not
 #                   copy -O3 without measuring), WebGL2 only, 256 MiB heap cap, exceptions
 #                   on because libprojectM throws on a bad preset. No SDL, no -pthread.
 #
-# Warnings: audio-callback and standalone-dsp (first-party C++ only) compile with -Wall -Wextra,
-# the set tests/native already holds to -Werror on the host. They are not -Werror here until a CI
-# log shows the pinned emcc is clean too. Third-party headers come in through -isystem
-# (dsp-third-party.sh) so their warnings stay theirs. resampler (vendored SpeexDSP C) and projectm
-# (libprojectM) are third-party code and take none. Warning flags do not change emitted code.
+# Warnings: standalone-dsp (first-party C++ only) compiles with -Wall -Wextra, the set
+# tests/native already holds to -Werror on the host. It is not -Werror here until a CI log
+# shows the pinned emcc is clean too. Third-party headers come in through -isystem
+# (dsp-third-party.sh) so their warnings stay theirs. projectm (libprojectM) is third-party
+# code and takes none. Warning flags do not change emitted code.
 #
-# -flto is deliberately in none of them: it is a follow-up on the pin, to be measured on
-# audio-callback and standalone-dsp only, never projectm. --closure 1 breaks the
-# pthread + MODULARIZE glue.
+# -flto is deliberately in neither: it is a follow-up on the pin, to be measured on
+# standalone-dsp only, never projectm.
 #
-# --debug (audio-callback, resampler, projectm): -O0 -g ASSERTIONS SAFE_HEAP.
+# --debug (projectm only): -O0 -g ASSERTIONS SAFE_HEAP.
 
 _wasm_mib() { echo $(( $1 * 1024 * 1024 )); }
 
@@ -62,33 +55,18 @@ wasm_profile() {
   local warn=(-Wall -Wextra)
 
   case "$name" in
-    audio-callback)
-      local initial_mib=64
-      WASM_CODEGEN_FLAGS=("${opt[@]}" "${audio_cc[@]}" "${warn[@]}" -pthread)
-      if [[ "$debug" -eq 1 ]]; then
-        WASM_CODEGEN_FLAGS=("${debug_opt[@]}" "${audio_cc[@]}" "${warn[@]}" -pthread)
-        initial_mib=32
-      fi
-      WASM_LINK_FLAGS=(
-        -s WASM=1
-        -s ALLOW_MEMORY_GROWTH=1
-        -s INITIAL_MEMORY="$(_wasm_mib "$initial_mib")"
-        -s MAXIMUM_MEMORY="$(_wasm_mib 512)"
-        -s STACK_SIZE=65536
-        -s MODULARIZE=1
-        -s ENVIRONMENT="web,worker"
-      )
-      ;;
     standalone-dsp)
       [[ "$debug" -eq 0 ]] || { echo "wasm_profile: standalone-dsp has no --debug" >&2; return 1; }
       WASM_CODEGEN_FLAGS=("${opt[@]}" "${audio_cc[@]}" "${warn[@]}" -fno-threadsafe-statics)
       # Memory budget (growth stays off, so this is all the module ever has):
-      #   ~0.70 MiB static data (scratch, FFT tables, the stretch stage's input copy)
+      #   ~1.05 MiB static data (scratch, FFT tables, the stretch stage's input copy, and
+      #        ~0.35 MiB for the engine: engine_mixer.h deck windows + history, the two
+      #        dsp_sinc.h converters and the sinc table)
       #   0.06 MiB stack
       #   4.50 MiB heap for the pitch-hold stretcher (dsp_stretch.h DSP_STRETCH_HEAP_BUDGET;
       #        the stretch golden measures 3.74 MiB at its largest format, stereo 192 kHz,
       #        and 0.9 MiB at stereo 48 kHz). Nothing else allocates.
-      #   = 5.3 MiB, rounded up to 6 MiB. Main-thread analysis instances (FFT, loudness)
+      #   = 5.6 MiB, rounded up to 6 MiB. Main-thread analysis instances (FFT, loudness)
       #   get the same memory and never touch the heap. Raise this with the budget; do
       #   not turn growth on (the worklet's views over memory must never detach).
       WASM_LINK_FLAGS=(
@@ -99,18 +77,6 @@ wasm_profile() {
         -s MODULARIZE=1
         -s ENVIRONMENT="web,worker"
       )
-      ;;
-    resampler)
-      WASM_CODEGEN_FLAGS=("${opt[@]}")
-      WASM_LINK_FLAGS=(
-        -s WASM=1
-        -s ALLOW_MEMORY_GROWTH=1
-        -s INITIAL_MEMORY="$(_wasm_mib 4)"
-        -s MAXIMUM_MEMORY="$(_wasm_mib 16)"
-        -s MODULARIZE=1
-        -s ENVIRONMENT="web,worker,node"
-      )
-      [[ "$debug" -eq 0 ]] || WASM_CODEGEN_FLAGS=("${debug_opt[@]}")
       ;;
     projectm)
       WASM_CODEGEN_FLAGS=(-O2)
@@ -127,7 +93,7 @@ wasm_profile() {
       [[ "$debug" -eq 0 ]] || WASM_CODEGEN_FLAGS=("${debug_opt[@]}")
       ;;
     *)
-      echo "wasm_profile: unknown profile '$name' (audio-callback|standalone-dsp|resampler|projectm)" >&2
+      echo "wasm_profile: unknown profile '$name' (standalone-dsp|projectm)" >&2
       return 1
       ;;
   esac

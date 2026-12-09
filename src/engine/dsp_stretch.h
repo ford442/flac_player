@@ -2,9 +2,8 @@
 // Pitch hold for the speed control, a stage of dsp_chain.h (after ReplayGain,
 // before EQ, the limiter and volume, so EQ shapes what is heard).
 //
-// Every source the chain hears plays varispeed: BufferSourceNode.playbackRate,
-// the flac worklet and the `sdl` engine all read their PCM at `rate` frames per
-// output frame, so tempo and pitch move together. A Web Audio node gets as many
+// Every source the chain hears plays varispeed: the engine's mixer (engine_mixer.h)
+// reads its PCM at `rate` frames per output frame, so tempo and pitch move together. A Web Audio node gets as many
 // frames out as in, so the time-stretch cannot happen here; the pitch shift
 // can. With pitch held, this stage transposes by 1/rate at a 1:1 time ratio:
 // tempo stays at `rate`, pitch returns to the original. That is the time ratio

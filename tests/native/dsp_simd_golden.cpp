@@ -9,7 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
-#include "../../src/sdl/dsp_chain.h"
+#include "../../src/engine/dsp_chain.h"
 
 #if !defined(__wasm_simd128__)
 #error "build with -msimd128"

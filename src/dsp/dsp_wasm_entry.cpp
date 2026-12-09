@@ -1,18 +1,24 @@
-// Thin C exports over src/sdl/dsp_chain.h for the AudioWorklet DSP module
+// Thin C exports over src/engine/dsp_chain.h for the AudioWorklet DSP module
 // (public/dsp-chain.{js,wasm}, built by scripts/build-dsp-wasm.sh), plus the
-// src/sdl/dsp_fft.h spectrum and src/sdl/dsp_loudness.h meter for main-thread
-// analysis instances (src/audio/wasmFft.ts, src/audio/loudnessMeter.ts).
+// src/engine/dsp_fft.h spectrum and src/engine/dsp_loudness.h meter for main-thread
+// analysis instances (src/audio/wasmFft.ts, src/audio/loudnessMeter.ts), and
+// the buffered engine (#294): the two-deck mixer of src/engine/engine_mixer.h
+// (mixer_*, engine processor worklet) and the fixed-ratio sinc converter of
+// src/engine/dsp_sinc.h (converter_*, engine worker).
 //
 // ReplayGain + pre-amp -> pitch hold -> EQ -> true-peak limiter -> volume for
-// every backend (the `sdl` engine plays into the same graph since #268). No pthread; the worklet
-// is the only thread that touches state, so the atomics in DspParams are
-// uncontended. An instance is either the worklet's (process, stretch) or a
-// main-thread analysis instance (fft_spectrum, loudness_*), never both.
+// every backend. No pthread; each instance has one calling thread, so the
+// atomics in DspParams are uncontended. An instance has one role: the speaker
+// chain worklet (process, stretch), a main-thread analysis instance
+// (fft_spectrum, loudness_*), the engine processor's mixer (mixer_*) or the
+// engine worker's converters (converter_*). One module keeps dsp_chain.h
+// compiled once; a role's statics are idle in the others.
 
 #include <emscripten/emscripten.h>
-#include "../sdl/dsp_chain.h"
-#include "../sdl/dsp_fft.h"
-#include "../sdl/dsp_loudness.h"
+#include "../engine/dsp_chain.h"
+#include "../engine/dsp_fft.h"
+#include "../engine/dsp_loudness.h"
+#include "../engine/engine_mixer.h"
 
 // One render quantum is 128 frames today; renderSizeHint may raise it. 4096
 // frames x 8 channels covers any quantum the worklet will see.
@@ -123,4 +129,122 @@ double loudness_momentary() { return dsp_loudness_momentary(g_loudness); }
 EMSCRIPTEN_KEEPALIVE
 double loudness_short_term() { return dsp_loudness_short_term(g_loudness); }
 
+
+// --- engine mixer (src/engine/engine_mixer.h) -------------------------------------
+
+static EngineMixer g_mixer;
+
+/** Output width, context rate and the frames a deck needs before it may start. */
+EMSCRIPTEN_KEEPALIVE
+void mixer_configure(int width, int sampleRate, int primeFrames) { engine_mix_configure(g_mixer, width, sampleRate, primeFrames); }
+
+/** New stream on `deck` (load or seek) at deck-local frame `origin`. */
+EMSCRIPTEN_KEEPALIVE
+void mixer_deck_reset(int deck, int channels, double origin) { engine_mix_deck_reset(g_mixer, deck, channels, origin); }
+
+/** Frames the deck window takes now (compacts it); then write at mixer_window_ptr. */
+EMSCRIPTEN_KEEPALIVE
+int mixer_window_space(int deck) { return engine_mix_window_space(g_mixer, deck); }
+
+EMSCRIPTEN_KEEPALIVE
+float* mixer_window_ptr(int deck) { return engine_mix_window_write_ptr(g_mixer, deck); }
+
+EMSCRIPTEN_KEEPALIVE
+void mixer_window_commit(int deck, int frames) { engine_mix_window_commit(g_mixer, deck, frames); }
+
+/** Frames left in the deck's ring after the top-up, and whether its writer finished. */
+EMSCRIPTEN_KEEPALIVE
+void mixer_deck_status(int deck, double ringFrames, int ended) { engine_mix_deck_status(g_mixer, deck, ringFrames, ended); }
+
+EMSCRIPTEN_KEEPALIVE
+void mixer_start(int deck) { engine_mix_start(g_mixer, deck); }
+
+EMSCRIPTEN_KEEPALIVE
+void mixer_stop() { engine_mix_stop(g_mixer); }
+
+/** `deck` follows the current one; fadeFrames 0 = gapless. */
+EMSCRIPTEN_KEEPALIVE
+void mixer_queue(int deck, int fadeFrames) { engine_mix_queue(g_mixer, deck, fadeFrames); }
+
+EMSCRIPTEN_KEEPALIVE
+void mixer_unqueue() { engine_mix_unqueue(g_mixer); }
+
+EMSCRIPTEN_KEEPALIVE
+void mixer_set_rate(double rate) { engine_mix_set_rate(g_mixer, rate); }
+
+/** Render up to ENGINE_MIX_MAX_RENDER frames into mixer_out_ptr; returns the pending event count. */
+EMSCRIPTEN_KEEPALIVE
+int mixer_render(int frames) {
+    engine_mix_render(g_mixer, frames);
+    return g_mixer.eventCount;
 }
+
+EMSCRIPTEN_KEEPALIVE
+float* mixer_out_ptr() { return g_mixer.out; }
+
+EMSCRIPTEN_KEEPALIVE
+int mixer_max_render() { return ENGINE_MIX_MAX_RENDER; }
+
+/** int32 {type, deck, offset, aux} records, mixer_render's count of them. */
+EMSCRIPTEN_KEEPALIVE
+int32_t* mixer_events_ptr() { return &g_mixer.events[0].type; }
+
+EMSCRIPTEN_KEEPALIVE
+void mixer_clear_events() { engine_mix_clear_events(g_mixer); }
+
+/** Deck-local playhead, frames at the context rate. */
+EMSCRIPTEN_KEEPALIVE
+double mixer_position() { return engine_mix_position(g_mixer); }
+
+EMSCRIPTEN_KEEPALIVE
+int mixer_play_deck() { return g_mixer.playDeck; }
+
+EMSCRIPTEN_KEEPALIVE
+int mixer_started() { return g_mixer.started ? 1 : 0; }
+
+EMSCRIPTEN_KEEPALIVE
+int mixer_underruns() { return static_cast<int>(g_mixer.underruns); }
+
+EMSCRIPTEN_KEEPALIVE
+double mixer_underrun_frames() { return g_mixer.underrunFrames; }
+
+// --- fixed-ratio converter (src/engine/dsp_sinc.h), one slot per engine deck ---------
+
+static DspSincConverter g_converters[2];
+
+static DspSincConverter& converter_at(int slot) { return g_converters[slot == 1 ? 1 : 0]; }
+
+/** New stream; the first `preroll` frames pushed are history before index 0 (a seek). */
+EMSCRIPTEN_KEEPALIVE
+int converter_reset(int slot, int channels, int inRate, int outRate, int preroll) {
+    DspSincConverter& c = converter_at(slot);
+    dsp_sinc_converter_reset(c, channels, inRate, outRate, preroll);
+    return static_cast<int>(-c.bufStart);
+}
+
+/** Taps each side for the slot's ratio (the pre-roll a seek should push). */
+EMSCRIPTEN_KEEPALIVE
+int converter_half_taps(int slot) { return converter_at(slot).half; }
+
+EMSCRIPTEN_KEEPALIVE
+int converter_space(int slot) { return dsp_sinc_converter_space(converter_at(slot)); }
+
+EMSCRIPTEN_KEEPALIVE
+float* converter_write_ptr(int slot) { return dsp_sinc_converter_write_ptr(converter_at(slot)); }
+
+EMSCRIPTEN_KEEPALIVE
+void converter_commit(int slot, int frames) { dsp_sinc_converter_commit(converter_at(slot), frames); }
+
+EMSCRIPTEN_KEEPALIVE
+void converter_end(int slot) { dsp_sinc_converter_end(converter_at(slot)); }
+
+/** Up to `maxFrames` output frames into scratch (interleaved); returns the count. */
+EMSCRIPTEN_KEEPALIVE
+int converter_pull(int slot, int maxFrames) {
+    DspSincConverter& c = converter_at(slot);
+    const int cap = DSP_WASM_SCRATCH_FLOATS / std::max(1, c.channels);
+    return dsp_sinc_converter_pull(c, g_scratch, std::max(0, std::min(maxFrames, cap)));
+}
+
+}
+
