@@ -25,10 +25,12 @@ useLibraryCatalog(filters)            // api/library.ts
 
 engine.load(track)                    // player/PlaybackEngine.ts; every call below gets loadAbort.signal
   → backend from createAudioBackend(outputMode), built once per output mode
-  → streaming, FLAC (any size): probeMedia(url, size?) → ONE ranged head read (audio/mediaProbe.ts)
-      → one streaming GET from byte 0 → hi-fi decoder → worklet ring; teed into the offline cache  ← 404s surface here
-  → streaming, other formats: loadFromURL(track.url) → HTMLAudioElement.src (range requests)
-  → buffered backends (web-audio, worklet/sdl small files): fetchTrackBytes(url) → arrayBuffer() → decode  ← 404s surface here
+  → backend.load({ url, size } | { blob, name }, { signal, key, expectedDuration, startAt })   // one contract
+  → engine, FLAC: probeMedia(url, size?) → ONE ranged head read (audio/mediaProbe.ts)
+      → engine worker: one streaming GET from the start frame → WASM FLAC decode → sinc resample → deck ring;
+        teed into the offline cache  ← 404s surface here
+  → engine, other formats: fetchTrackBytes(url) → decodeAudioData → PCM to the worker → same ring  ← 404s surface here
+  → native: HTMLAudioElement.src = url (range requests)
 ```
 
 **One probe, one signal.** `probeMedia({url, size?}, signal)` (`src/audio/mediaProbe.ts`) is the only thing that
@@ -37,9 +39,9 @@ SEEKTABLE and the head bytes (tags and ReplayGain parse from those bytes). It is
 primary share a key), in-flight calls are shared, and a caller that aborts only leaves — the request is
 cancelled when the last waiter goes. Never add a `HEAD`, `bytes=0-0` or header fetch beside it. Range support is
 read from the `206` status and the size from the catalog `size`, else a `HEAD` `Content-Length`, because the host
-does not send `Access-Control-Expose-Headers: Content-Range, Accept-Ranges` (a host-side fix). Every backend load
-(`loadFromURL`, `loadFromURLStreaming`, `loadFromArrayBuffer`, `loadFromBlob`) and `preloadNext` takes an
-`AbortSignal`; `stop()` and the next `load()` abort the old one, which rejects with `AbortError` promptly.
+does not send `Access-Control-Expose-Headers: Content-Range, Accept-Ranges` (a host-side fix). Every backend
+`load()` and `preload()` takes an `AbortSignal`; `stop()` and the next `load()` abort the old one, which rejects
+with `AbortError` promptly.
 ReplayGain never blocks a load: no probe when the mode is `off`, otherwise the gain applies when the tags arrive.
 
 `track.url` is always set by the backend. If you see a 404:
@@ -60,30 +62,41 @@ in `contabo_storage_manager/packages/python-bridge/app/config.py`.
 
 ## Audio pipeline
 
-Four backends via `src/audio/createAudioBackend.ts`. See `docs/AUDIO_BACKENDS.md`.
+Two outputs, one contract (`AudioBackend` in `src/types/audio.ts`), via `src/audio/createAudioBackend.ts`
+(#294). See `docs/AUDIO_BACKENDS.md`.
 
-**Streaming (default):**
+**Engine (`engine`, default):** `src/audio/engine/EngineBackend.ts`
 ```
-FLAC (any size): probeMedia → one GET → StreamingDecoder (WASM) → worklet ring → AudioContextManager → speakers
-                 (plays while downloading; the same bytes are teed into trackCache; seek = Range: bytes=N-)
-other formats:   track.url → HTMLAudioElement → MediaElementSource → AudioContextManager → speakers
-                 (crossfade uses a second <audio> element; no full-file download)
+engine worker (workers/engineWorker.ts)            engine processor (audio/worklets/engineProcessor.ts)
+  fetch / Blob slices / decodeAudioData PCM          deck A ring ─┐
+  → FLAC decode → sinc converter (dsp_sinc.h)  ──►               ├─ two-deck mixer (engine_mixer.h, WASM)
+  → deck ring (SAB + Atomics, or MessagePort chunks)  deck B ring ─┘   → AudioContextManager → dsp-chain → speakers
 ```
-FLAC in streaming mode never takes the whole-file path, so `getDecodedPcm()` is null (no scrubber waveform from
-the decode) and a successor with a different rate/channel count is reloaded, not spliced — see "What the buffered
-path gave" in `docs/AUDIO_BACKENDS.md`.
+The main thread only sends control; a blocked page cannot starve playback. Gapless is sample-exact across
+rate and channel changes (the worker converts to the context rate, the mixer maps channels); crossfade is
+equal-power in the mixer; varispeed is the mixer's windowed sinc (1× bit-exact). A seek is a new ring epoch
+numbered by the main thread (`seek` carries it; stale `pos` / `ended` are dropped). Without cross-origin
+isolation the rings travel as transferred chunks over a worker ↔ processor `MessagePort`
+(`EngineBackend(manager, { sharedRing: false })` forces it). The processor chunk is excluded from webpack's
+`splitChunks` (an `AudioWorkletGlobalScope` has no `importScripts`): keep the
+`/* webpackChunkName: "engine-processor" */` comment on its `addModule`. FLAC never takes a whole-file path,
+so `getDecodedPcm()` is null. No AudioWorklet or module workers → loads reject; there is no fallback engine.
 
-Speaker DSP for every backend, `sdl` included (ReplayGain + pre-amp → pitch hold → EQ → true-peak
-limiter → volume) is the `dsp-chain` AudioWorklet running `src/sdl/dsp_chain.h` as WASM. The limiter
-(`src/sdl/dsp_limiter.h`: 4× true peak, 5 ms look-ahead, per-frame channel-linked gain, −1 dBTP) stays
+**Native streaming (`native`):** `src/audio/backends/NativeStreamingBackend.ts` — one `<audio>` per track →
+MediaElementSource → the same graph; gapless / crossfade start a second element. URLs only (no local files).
+Listening rooms play here (`getSyncClock`).
+
+Speaker DSP for both outputs (ReplayGain + pre-amp → pitch hold → EQ → true-peak
+limiter → volume) is the `dsp-chain` AudioWorklet running `src/engine/dsp_chain.h` as WASM. The limiter
+(`src/engine/dsp_limiter.h`: 4× true peak, 5 ms look-ahead, per-frame channel-linked gain, −1 dBTP) stays
 after the EQ; its latency is reported next to the stretch latency (`getDspLatency()`). Gain changes ramp
 and EQ coefficient changes crossfade over a render quantum. A `GainNode` / `EQChain` / `LimiterNode`
 (same order, no true peak) is the fallback when it fails to load (`?dsp=webaudio` forces the fallback).
 Keep `DEFAULT_EQ_BANDS` the single band layout. ReplayGain selection (`utils/replayGain.ts`): album mode
 uses the track's own album gain, the peak comes from the same tag, peak protection never depends on the
-limiter toggle. `npm run test:native` (host) covers the limiter; CI runs it.
+limiter toggle. `npm run test:native` (host) covers the limiter and the mixer; CI runs it.
 
-**Speed vs varispeed (#283):** sources play varispeed; with "Keep pitch" (default) the chain's
+**Speed vs varispeed (#283):** the engine's mixer plays varispeed; with "Keep pitch" (default) the chain's
 `dsp_stretch.h` (Signalsmith Stretch, pinned in `scripts/dsp-third-party.sh`) transposes by 1/rate.
 Backends report `setSourceRate(rate, preservePitch, 'graph' | 'element')`; native `<audio>` is
 `'element'` (holds pitch itself, chain stays 1× — rooms' nudges never touch the stretcher). Only
@@ -92,9 +105,10 @@ Backends report `setSourceRate(rate, preservePitch, 'graph' | 'element')`; nativ
 **Analysis ring (shared post-DSP PCM tap):** the dsp-chain worklet (`dspChainProcessor.js`) writes
 an 8 × u32 header + data layout into a SharedArrayBuffer; `src/audio/analysisRing.ts` reads it
 (`getAnalysisTap()`; `readLatest` snapshots, `readSince` cursors). Keep the two in sync. Writers only
-memcpy — FFT / analysis runs on reader threads (`src/sdl/dsp_fft.h` via `src/audio/wasmFft.ts`, the
-EBU R128 meter `src/sdl/dsp_loudness.h` via `src/audio/loudnessMeter.ts`, or gpu-chores WebGPU),
-never in an audio callback.
+memcpy — FFT / analysis runs on reader threads (`src/engine/dsp_fft.h` via `src/audio/wasmFft.ts`, the
+EBU R128 meter `src/engine/dsp_loudness.h` via `src/audio/loudnessMeter.ts`, or gpu-chores WebGPU),
+never in an audio callback. The projectM feed reads it too (`createProjectMPCMFeed` in `projectMBridge.ts`),
+whichever output plays.
 
 **Context lifecycle (#259):** one shared `AudioContext` at the device rate for the session
 (decision record in `docs/AUDIO_BACKENDS.md`; `?ctxrate=native` restores per-file-rate rebuilds).
@@ -103,16 +117,6 @@ The engine calls `unlock()` synchronously from user play commands and reports
 (incl. iOS `interrupted`) and suspends after 10 s idle. Never open throwaway contexts.
 The output contract (AudioContext / WebGPU device / WebGL2 options and who may construct them) is the
 comment block in `src/audio/contextContract.ts`; `openAudioContext` there is the only `new AudioContext`.
-
-**Buffered (web-audio, worklet, SDL):**
-```
-fetch(url) → ArrayBuffer → audio/flacDecoder / audio/audioDecoder → AudioBuffer or worklet ring
-           → backend-specific nodes → AudioContextManager → speakers
-```
-
-No `<audio>` element for buffered modes. Streaming uses `<audio>` only for non-FLAC files and in listening rooms.
-
-Worklet backend exposes `setPCMCallback()` for projectM PCM (`createProjectMPCMFeed` in `projectMBridge.ts`).
 
 ## Visualizer pipeline
 
@@ -157,7 +161,8 @@ Player.tsx → useListeningRoomBridge({ engine, store }) → useListeningRoom
 ```
 
 - Join links are `?room={id}` (relative asset paths break deep `/room/{id}` reloads); host token in sessionStorage only
-- Rooms lock the backend to `streaming` and force its native `<audio>` path (`setNativeOnly`, `getSyncClock`)
+- Rooms play through the `native` output (`PlaybackEngine.setSyncMode` switches the effective mode; `getSyncClock`);
+  leaving restores the user's output
 - Server: `server/rooms.py` router mounted in `server/app.py` (in-memory → one uvicorn worker); production bridge port pending
 - Details: `docs/LISTENING_ROOMS.md`
 
@@ -184,9 +189,9 @@ controls are ARIA sliders (`utils/sliderKeys.ts`). `eslint-plugin-jsx-a11y` runs
   Rows are `source: 'local'`, `sourceId` `<folderId>:<path>`, id `local-<folderId>:<path>`, `url` `local:…`
   (an identity key, never fetched) and a `local` `LocalFileRef`. Scans run in `workers/libraryScanWorker.ts`
   (`catalog/folderScanCore.ts` stays free of Dexie for the worker bundle).
-- Local tracks play through `resolveLocalFile` → `backend.loadFromBlob` (FLAC: `HifiStreamSession` with a
-  `blob` source, the same range reader as HTTP; WAV: whole decode). Never pass `local:` or `blob:` to
-  `loadFromURL`. Both library layouts are windowed (`components/library/useWindowedRows.ts`); no paging.
+- Local tracks play through `resolveLocalFile` → `backend.load({ blob, name })` on the engine (FLAC: the
+  worker's range reader over the `Blob`; other formats: whole decode). Never put `local:` or `blob:` in a
+  `{ url }` source; native streaming refuses local tracks (`PlaybackEngine` switches to the engine). Both library layouts are windowed (`components/library/useWindowedRows.ts`); no paging.
 - Tests get a fresh `fake-indexeddb` factory per test (`tests/setup.ts`); pass a `CatalogDb` on its own
   `IDBFactory` where a test needs isolation.
 
@@ -199,9 +204,10 @@ Helper: `src/utils/debug.ts` — used by `api/http.ts` and `api/songApi.ts`.
 
 - `resolveTrackUrl()` (`api/http.ts`): fallback URL is `${API_BASE_URL}/api/music/${encodeURIComponent(id)}`
   — this only fires when the backend sends a song with no URL (shouldn't happen normally)
-- `loadFromURL()` only handles `http`, `https`, `gs://` schemes — don't pass relative paths
+- A `{ url }` source is `http`, `https` or `gs://` — don't pass relative paths
 - The backend must always return absolute `https://` URLs in the `url` field
-- Default output mode is `streaming` (`player/playerStore.ts`)
+- Default output mode is `engine` (`DEFAULT_OUTPUT_MODE`, `types/audio.ts`); saved pre-#294 modes migrate to it
+  (`normalizeOutputMode`, `player/persistence.ts`)
 - Only `source: 'library'` tracks reach library endpoints, share links and rooms
   (`isLibraryTrack()`, `types/track.ts`); playlists and the saved queue also keep local-folder ids
   (`isResolvableTrack()`); ids in paths are `encodeURIComponent`-ed
@@ -216,19 +222,18 @@ Server rewrites must serve `<base>/service-worker.js` as JS, not the SPA fallbac
 ## WASM builds
 
 ```bash
-npm run build:wasm:sdl3    # or bash src/sdl/build.sh
-npm run build:wasm:resampler  # SpeexDSP HQ resampler (worklet rate mismatch)
-npm run build:wasm:dsp     # dsp_chain.h + dsp_fft.h → public/dsp-chain.wasm (EQ/ReplayGain worklet, fft_spectrum)
+npm run build:wasm:dsp     # public/dsp-chain.wasm: dsp_chain.h + dsp_fft.h + dsp_loudness.h + engine_mixer.h + dsp_sinc.h
 npm run build:projectm     # optional Milkdrop host
 npm run verify:wasm        # CI artifact check
 ```
 
-Flags come from named profiles in `scripts/wasm-flags.sh` (`audio-callback`, `standalone-dsp`,
-`resampler`, `projectm`); a new C++ library gets a profile there, never an inline `em++` line.
-All four are built with the emsdk in `scripts/emsdk-version` (the build refuses any other
-emcc; if `$EMSDK` points at another release, `export EMSDK=$PWD/emsdk`). Only `dsp-chain`
-compiles `src/sdl/dsp_chain.h`; every source hash covers `wasm-flags.sh`, so a flag change
-rebuilds all four. Never merge `public/*.wasm` or `*.sha256` textually; rebuild them.
+Flags come from named profiles in `scripts/wasm-flags.sh` (`standalone-dsp`, `projectm`); a new C++
+library gets a profile there, never an inline `em++` line. Both are built with the emsdk in
+`scripts/emsdk-version` (the build refuses any other emcc; if `$EMSDK` points at another release,
+`export EMSDK=$PWD/emsdk`). Only `dsp-chain` compiles `src/engine/dsp_chain.h`: one module, one
+instance per role (speaker chain, engine mixer, engine worker converters, main-thread analysis).
+Every source hash covers `wasm-flags.sh`, so a flag change rebuilds both. Never merge `public/*.wasm`
+or `*.sha256` textually; rebuild them.
 
 Production webpack (`npm run build`) copies prebuilt artifacts from `public/` — no emsdk required.
 

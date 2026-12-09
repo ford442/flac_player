@@ -19,9 +19,9 @@ Fixes #
 - [ ] `Alt+D` debug modes work on **both** WebGPU and WebGL2 (`normal` → `uv` → `waveform-only` → `audio-bins` → `spectrum`)
 - [ ] `npm run test:visualizer` passes
 
-### Audio backends (when touching playback)
-- [ ] Streaming default still starts promptly
-- [ ] streaming, web-audio, worklet and SDL3 each play a 44.1 kHz and a 96 kHz FLAC
+### Audio outputs (when touching playback)
+- [ ] The Engine (default) still starts promptly
+- [ ] Engine and Native streaming each play a 44.1 kHz and a 96 kHz FLAC; `npm run test:native` passes when touching `src/engine/`
 - [ ] The backend is not recreated on queue edits (`tests/playbackEngine.test.ts`)
 
 ### Deploy (when touching paths, the service worker or the manifest)

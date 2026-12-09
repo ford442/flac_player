@@ -8,7 +8,7 @@
   status = 200
 
 # Cross-origin isolation (COOP + COEP) is required for SharedArrayBuffer: the
-# worklet play ring, the analysis tap and the SDL3 (-pthread) backend. See
+# engine's deck rings (MessagePort chunks without it) and the analysis tap. See
 # docs/DEPLOYMENT.md → Cross-origin isolation.
 [[headers]]
   for = "/*"

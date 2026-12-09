@@ -1,14 +1,14 @@
 # DEVELOPER CONTEXT
 
-Last updated: September 2026
+Last updated: December 2026
 
 ## 1. High-Level Architecture & Intent
 
-*   **Core Purpose:** High-performance in-browser audio player for FLAC/WAV and library-backed streaming. Features a **four-backend audio engine** (streaming, Web Audio, AudioWorklet, SDL-free C++ WASM engine), a fail-closed WebGPU ShaderGUI, and an optional projectM Milkdrop host.
+*   **Core Purpose:** High-performance in-browser audio player for FLAC/WAV and library-backed streaming. Features **two audio outputs behind one contract** (a buffered engine: worker-fed rings into a two-deck C++/WASM mixer worklet; and native `<audio>` streaming), a fail-closed WebGPU ShaderGUI, and an optional projectM Milkdrop host.
 *   **Tech Stack:**
     *   **Frontend:** React 18, TypeScript, CSS3.
-    *   **Build:** Webpack 5, Babel, lazy dynamic imports for WASM backends.
-    *   **Audio Engines:** See [AUDIO_BACKENDS.md](./AUDIO_BACKENDS.md). Default is `StreamingAudioPlayer` (HTMLAudio + range requests).
+    *   **Build:** Webpack 5, Babel, lazy dynamic imports for each audio output.
+    *   **Audio Engines:** See [AUDIO_BACKENDS.md](./AUDIO_BACKENDS.md). Default is the engine (`src/audio/engine/EngineBackend.ts`); native streaming (`NativeStreamingBackend.ts`) is the other output and the listening-room path.
     *   **Visualization:** WebGPU is required for ShaderGUI. `src/visuals/webgpuProbe.ts` validates the adapter, device, and canvas context; failure produces a fatal visualizer panel without blocking audio. WebGL2 is an **opt-in** fallback (`?visualizer=webgl2` / Compatibility toggle) and is never selected automatically; projectM WASM remains optional.
     *   **Backend API:** FastAPI (`server/app.py`); production at `storage.noahcohn.com`.
 *   **Design Patterns:**
@@ -23,11 +23,11 @@ Last updated: September 2026
 | Player orchestration | `src/components/Player.tsx` |
 | Playback engine + store | `src/player/PlaybackEngine.ts`, `src/player/playerStore.ts`, `src/player/selectors.ts` |
 | Backend factory | `src/audio/createAudioBackend.ts` |
-| Streaming (default) | `src/audio/backends/StreamingAudioPlayer.ts` |
-| Buffered Web Audio | `src/audio/backends/WebAudioPlayer.ts` |
-| AudioWorklet + PCM tap | `src/audio/backends/worklet/WorkletAudioPlayer.ts`, processor `src/audio/worklets/flacProcessor.ts`, SAB ring `src/audio/worklets/playRingSAB.ts` |
-| WASM engine (legacy mode `sdl`) | `src/audio/backends/Sdl3AudioPlayer.ts`, `src/audio/worklets/sdlEngineProcessor.js` |
-| WASM engine state and play ring | `src/sdl/engine_state.h`, `src/sdl/play_ring.h`, `src/audio/playRingBackpressure.ts` |
+| Engine output (default) | `src/audio/engine/EngineBackend.ts` (control), `src/workers/engineWorker.ts` (reads, decode, conversion), `src/audio/worklets/engineProcessor.ts` (mixer) |
+| Engine rings / messages | `src/audio/engine/engineRing.ts` (SAB + Atomics, MessagePort chunks), `src/audio/engine/engineMessages.ts` |
+| Engine C++ | `src/engine/engine_mixer.h` (two decks, gapless, crossfade, varispeed), `src/engine/dsp_sinc.h` (converter) |
+| Native streaming | `src/audio/backends/NativeStreamingBackend.ts` |
+| projectM PCM feed | `createProjectMPCMFeed` (`src/utils/projectMBridge.ts`), an analysis-ring reader |
 | Library / API client | `src/api/http.ts`, `src/api/songApi.ts`, `src/api/library.ts` (TanStack Query) |
 | Offline cache | `src/storage/trackCache.ts`, `src/components/OfflineCache.tsx` |
 | Queue persistence | `src/storage/queueStorage.ts` |
@@ -42,17 +42,17 @@ Last updated: September 2026
 
 ## 3. Complexity Hotspots
 
-*   **WASM memory interop (`Sdl3AudioPlayer.ts` under `src/audio/backends/`):**
-    *   Manual `malloc`, shared-memory views, and channel interleaving. `heapF32()` refreshes its view after WASM memory growth.
-    *   The WASM heap is capped at 512 MiB. Streaming uses `play_ring.h`; buffered `_create_audio_buffer` rejects more than 384 MiB of f32 PCM.
-    *   **Toolchain pin:** every WASM artifact is built with the emsdk in `scripts/emsdk-version` (`scripts/emsdk-env.sh` refuses another emcc). Flags come from the profiles in `scripts/wasm-flags.sh`. The C++ engine uses `-fno-exceptions -fno-rtti`; allocation failure is returned to JavaScript instead of aborting.
-    *   **Other WASM heaps:** SpeexDSP resampler: 4 MiB initial, **16 MiB `MAXIMUM_MEMORY`**, `-msimd128`, no pthread; `resampler.ts` feeds `rs_process` in ~1 MiB slices so whole-file conversion never stages the file in the heap, and `rs_create` rejects > 8 channels (→ linear fallback). projectM host: default 16 MiB initial, **256 MiB `MAXIMUM_MEMORY`** (measured: stays at 16 MiB rendering at 4K with preset switching), no SDL (WebGL2 context via `emscripten_webgl_create_context`), exception catching on (libprojectM throws on bad presets), WebGL2-only (`FULL_ES3`, which implies `FULL_ES2`), `-O2`, no pthread; hashed in `public/projectm/projectm-source.sha256`.
-    *   **Keep `-pthread`:** it enables the shared WASM memory used by the main-thread producer and AudioWorklet consumer. The audio callback is not part of this engine.
-*   **WASM engine → AudioWorklet (`sdlEngineProcessor.js`):**
-    *   The processor reads the play ring and feeds the shared Web Audio graph; speaker DSP and the analysis tap run in the `dsp-chain` worklet.
-    *   Decoder high-water: pause JS decode when play-ring fill &gt; 75% (`src/audio/playRingBackpressure.ts`).
+*   **WASM memory (`public/dsp-chain.wasm`, `src/audio/engine/engineWasm.ts`):**
+    *   One module, one compile of `dsp_chain.h`, one instance per role: speaker chain, engine mixer, each worker converter, main-thread analysis. Memory is a fixed 6 MiB (growth off), so views never go stale; only `configure_stretch` allocates.
+    *   PCM lives in JS rings (16 s per deck, capped at 16 MiB), never in WASM memory beyond one render quantum.
+    *   **Toolchain pin:** every WASM artifact is built with the emsdk in `scripts/emsdk-version` (`scripts/emsdk-env.sh` refuses another emcc). Flags come from the profiles in `scripts/wasm-flags.sh` (`standalone-dsp`, `projectm`). Audio C++ uses `-fno-exceptions -fno-rtti`.
+    *   **projectM heap:** default 16 MiB initial, **256 MiB `MAXIMUM_MEMORY`** (measured: stays at 16 MiB rendering at 4K with preset switching), no SDL (WebGL2 context via `emscripten_webgl_create_context`), exception catching on (libprojectM throws on bad presets), WebGL2-only (`FULL_ES3`, which implies `FULL_ES2`), `-O2`, no pthread; hashed in `public/projectm/projectm-source.sha256`.
+*   **Engine worker → processor (`engineWorker.ts` → `engineProcessor.ts`):**
+    *   The worker writes each deck ring; with a SharedArrayBuffer it waits on `Atomics.waitAsync` when the ring is full, otherwise it sends transferred chunks and waits for `ring-consumed` credit. The main thread only sends control, so blocking it cannot starve playback.
+    *   A seek is a new ring epoch numbered by the main thread; stale `pos` / `ended` messages are dropped.
+    *   The processor chunk must not depend on a webpack split chunk (an `AudioWorkletGlobalScope` has no `importScripts`): keep the `/* webpackChunkName: "engine-processor" */` comment on its `addModule`.
 *   **Cross-origin isolation (`webpack.config.js`, hosting headers):**
-    *   COOP/COEP is required for SharedArrayBuffer and the `sdl` WASM engine; other AudioWorklet paths can fall back to message transport. Per-host header blocks: `docs/DEPLOYMENT.md`.
+    *   COOP/COEP enables SharedArrayBuffer rings and the analysis tap; without it the engine uses MessagePort chunks and still plays. Per-host header blocks: `docs/DEPLOYMENT.md`.
 *   **WebGPU lifecycle (`src/visuals/webgpuVisualizer.ts`):**
     *   `GpuDeviceService` (`src/visuals/webgpu/deviceService.ts`) requests the adapter (compatibility-mode retry; fallback adapters refused unless `?webgpu=fallback-ok`) and device **once** per session and lends it to `WebGPUVisualizer` and gpu-chores. Borrowers never destroy it; only `device.lost` drops it (`deviceLostRecovery.ts`). A new analyser reaches the live visualizer through `setAnalyser()`, so sample-rate or graph changes keep the device. `window.webgpuProbe.deviceRequests` counts requests.
     *   gpu-chores **adopts** that same device for peak/RMS compute and never calls `requestDevice()`. Kill switch: `?no_gpu_compute`.
@@ -65,25 +65,25 @@ Last updated: September 2026
 
 ## 4. Inherent Limitations & "Here be Dragons"
 
-*   **Streaming vs buffered:** Streaming cannot load raw ArrayBuffers; buffered backends cannot crossfade. Mode switch resets playback.
+*   **Engine vs native:** Native streaming plays URLs only (no local files) and is the listening-room path; the engine needs AudioWorklet and module workers (no fallback engine). Switching outputs reloads the track at the current position.
 *   **Test coverage:** Playwright smoke tests plus a real decode→playback→analyser integration harness (`tests/browser/audioPipeline.test.ts`, shipped via [#196](https://github.com/ford442/flac_player/issues/196)).
 *   **Deploy credentials:** `scripts/deploy.py` contains environment-specific SFTP config.
-*   **HTTPS + isolation:** App requires secure context with COOP/COEP for worklet/SDL/projectM paths.
+*   **HTTPS + isolation:** AudioWorklet and workers need a secure context; COOP/COEP adds SharedArrayBuffer rings and the analysis tap.
 *   **WebGPU fail-closed default:** ShaderGUI probes WebGPU unless the user opts into WebGL2 (`?visualizer=webgl2` or Settings → Compatibility visualizer). Failed probes do not auto-start GL. Canvas2D is `DEBUG_VISUALIZER=canvas2d` only. Inspect `window.webgpuProbe` for reason, `powerPreference`, `requestedFeatures`, browser brand, and adapter data; audio playback is independent.
 
 ## 5. Key Flows
 
-**Load and play (streaming — default)**
+**Load and play (engine — default)**
 
 1. User selects track → `useActions().playTrack` → `PlaybackEngine.load(track)` (URL already resolved by `resolveTrackUrl`).
-2. Backend built once per mode by `createAudioBackend('streaming')` → `StreamingAudioPlayer.loadFromURL(url)`.
-3. `<audio src>` + `MediaElementAudioSourceNode` → `AudioContextManager` → EQ → analyser → visualizer.
-4. Optional: `preloadNextTrack` + crossfade 3 s before track end.
+2. Backend built once per mode by `createAudioBackend('engine')` → `backend.load({ url, size }, { signal, key, expectedDuration, startAt })`.
+3. FLAC: `probeMedia` (one ranged head read) → engine worker: streaming GET → WASM decode → sinc → deck ring → `engine-processor` mixer → `AudioContextManager` → dsp-chain → analyser → visualizer.
+4. `preload` fills the other deck; the mixer joins it sample-exactly (gapless) or with an equal-power crossfade.
 
-**Load and play (worklet — projectM PCM)**
+**projectM PCM**
 
-1. `fetch` → decode → `AudioWorkletPlayer` ring buffer (SharedArrayBuffer under COOP/COEP, `chunk` messages otherwise).
-2. `createProjectMPCMFeed(player)` wires `setPCMCallback` → `projectMBridge` → in-app `ProjectMHost` or external embed.
+1. The dsp-chain worklet writes post-DSP PCM into the analysis ring (either output).
+2. `createProjectMPCMFeed()` reads it → `projectMBridge` → in-app `ProjectMHost` or external embed.
 
 **Library fetch**
 

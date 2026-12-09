@@ -8,7 +8,7 @@
 
 Playlist sharing (`POST /api/share`) is **static**: recipients get a track list and play it independently. **Listen together** adds live rooms: a host creates a room, guests open a link, and everyone hears the same track at approximately the same position.
 
-MVP: **host-authoritative** over **WebSocket**, **streaming backend only** (native `<audio>` path), clock = `HTMLAudioElement.currentTime` mapped onto an NTP-style estimate of the server clock.
+MVP: **host-authoritative** over **WebSocket**, **Native streaming output only** (`<audio>`), clock = `HTMLAudioElement.currentTime` mapped onto an NTP-style estimate of the server clock.
 
 | Today (`/api/share`) | Listening rooms |
 |----------------------|-----------------|
@@ -29,7 +29,7 @@ Measured with two headless Chromium tabs against `server/app.py` on one machine 
 - [ ] Works with **production CORS** on `storage.noahcohn.com` — needs the bridge port below (WebSocket origin check mirrors `CORS_ALLOWED_ORIGINS`)
 - [x] Unit tests for drift correction and the room protocol (`tests/listeningSync.test.ts`, `tests/listeningRoom.test.ts`, `server/tests/test_rooms.py`)
 
-Out of scope (MVP): visualizer/analyser sync, SDL / worklet / web-audio clocks, guest DJ permissions, WebRTC, TinyURL room links.
+Out of scope (MVP): visualizer/analyser sync, an engine-output clock, guest DJ permissions, WebRTC, TinyURL room links.
 
 ---
 
@@ -41,7 +41,7 @@ Out of scope (MVP): visualizer/analyser sync, SDL / worklet / web-audio clocks, 
 4. Host controls everything (play, pause, seek, next, queue edits). Guest transport buttons show a hint instead; **Resync** asks for a fresh snapshot.
 5. **End room** (host) closes it for everyone; **Leave** (guest) disconnects and reloads the normal player.
 
-While a room is active the backend is locked to **streaming** and the streaming backend is forced onto its **native `<audio>` path** (FLAC included); a host track already playing on the hi-fi/worklet path is reloaded natively at the same position.
+While a room is active playback runs on the **Native streaming** output (`NativeStreamingBackend`, one `<audio>` per track, FLAC included), whatever output the user picked; a host track already playing on the engine is reloaded natively at the same position. Leaving the room restores the user's output.
 
 ---
 
@@ -181,7 +181,7 @@ Join links use **`?room={id}`** (like `?share=`): the bundle loads with relative
 
 | Method | Purpose |
 |--------|---------|
-| `setSyncMode('off' \| 'host' \| 'guest')` | Any role → `StreamingAudioPlayer.setNativeOnly(true)`. Guest → no queue auto-advance, no gapless preload. |
+| `setSyncMode('off' \| 'host' \| 'guest')` | Any role → the effective output becomes `native` (the user's choice is kept for later). Guest → no queue auto-advance, no gapless preload. |
 | `getSyncClock()` | `SyncClock` of the native `<audio>` path, else `null`. |
 | `load(track, { index, autoplay, restorePosition, startAt, silent })` | Guests load without playing; hosts reload in place (`silent`). Resolves `true` unless superseded or failed. |
 | `play()` | Resolves `'playing'`, `'blocked'` (autoplay policy), `'pending'` or `'idle'`. |
@@ -197,7 +197,7 @@ interface SyncClock {
 }
 ```
 
-Only `StreamingAudioPlayer` implements `getSyncClock` / `setNativeOnly` (optional on `ConfigurableAudioBackend`).
+`getSyncClock()` is part of the `AudioBackend` contract; only `NativeStreamingBackend` returns a clock (the engine returns `null`).
 
 ### Host publishing
 
@@ -296,8 +296,8 @@ Manual two-tab check: run `server/app.py` with a few long tracks, start the dev 
 - WebRTC data channel for sub-100 ms sync and lower server load
 - Guest roles: listen-only vs co-DJ (`guest:seek_request` + host approval)
 - TinyURL for join links (`server/url_shortener.py`)
-- Buffered-backend clocks (worklet ring position / `AudioContext.currentTime` mapping) — `SyncClock` is the extension point
-- Studio DSP (separate PR train): Rubber Band tempo on worklet/SDL, LUFS meter, hashed WASM artifacts
+- An engine-output clock (mixer position / `AudioContext.currentTime` mapping) — `SyncClock` is the extension point
+- Studio DSP: shipped separately (pitch hold #283, EBU R128 meter, hashed WASM artifacts)
 
 ## Related docs
 
