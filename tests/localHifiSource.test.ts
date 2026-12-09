@@ -10,7 +10,7 @@ const bytes = fs.readFileSync(path.join(process.cwd(), 'tests/fixtures/seek-inde
 
 /** A Blob that counts the bytes sliced out of it. */
 function countingBlob(data: Uint8Array) {
-  const blob = new Blob([data]);
+  const blob = new Blob([data as Uint8Array<ArrayBuffer>]);
   const counter = { read: 0 };
   const proxy = {
     size: blob.size,

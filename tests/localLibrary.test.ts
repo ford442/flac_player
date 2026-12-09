@@ -1,6 +1,6 @@
 // Local folders (#284): ids, the fallback folder, incremental scans, access loss and
 // recovery, folder handles, and the paths that must keep local ids private.
-import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi, afterEach, type Mock } from 'vitest';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { CatalogDb } from '../src/catalog/db';
 import { scanLocalFolder, toLocalCatalogTrack, type FolderWalker } from '../src/catalog/localScan';
@@ -180,7 +180,7 @@ function fakeDir(name: string, tree: Record<string, File | Record<string, unknow
     requestPermission: vi.fn(async () => permission.state),
     isSameEntry: async () => false,
   };
-  return dir as unknown as DirectoryHandle & { requestPermission: ReturnType<typeof vi.fn> };
+  return dir as unknown as DirectoryHandle & { requestPermission: Mock<() => Promise<PermissionState>> };
 }
 
 describe('picker folders (File System Access)', () => {

@@ -1,6 +1,7 @@
 // src/audio/audioDecoder.ts
 // Unified audio decoder that detects FLAC vs native formats and routes accordingly
 import { FlacDecoder, FlacDecoderResult } from './flacDecoder';
+import { toError } from '../utils/abort';
 
 /**
  * Detect if an ArrayBuffer contains FLAC audio by checking for the FLAC magic bytes "fLaC"
@@ -118,7 +119,7 @@ async function decodeFlacWithFallback(
     }
   }
 
-  if (wasmError) throw wasmError;
+  if (wasmError) throw toError(wasmError);
   if (wasmResult && wasmResult.channels > 0 && wasmResult.interleavedBuffer.length > 0) {
     return { decoderResult: wasmResult };
   }

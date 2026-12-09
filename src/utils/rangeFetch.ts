@@ -3,7 +3,7 @@
  * Reuses progress callback shape compatible with trackCache offline downloads.
  */
 
-import { abortError, throwIfAborted } from './abort';
+import { abortError, throwIfAborted, toError } from './abort';
 
 export interface RemoteAudioProbe {
   url: string;
@@ -490,7 +490,7 @@ export async function* streamBody(
     const truncated = size !== null && pos < size;
     if (!broke && !truncated) return;
     if (!ranged || size === null || failures >= maxResumes) {
-      if (broke) throw broke;
+      if (broke) throw toError(broke);
       throw new Error(`Download ended at ${pos} of ${size} bytes`);
     }
     failures++;

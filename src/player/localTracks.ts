@@ -17,7 +17,7 @@ export async function readLocalTrack(file: File): Promise<PlaylistTrack> {
     duration: 0,
   };
   try {
-    const { parseBlob } = await import('music-metadata');
+    const { parseBlob } = await import(/* webpackChunkName: "tag-parser" */ 'music-metadata');
     const meta = await parseBlob(file);
     return {
       ...base,

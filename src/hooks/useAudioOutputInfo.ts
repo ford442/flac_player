@@ -102,10 +102,11 @@ export function useOutputDevices(): OutputDeviceList {
     };
     refreshRef.current = refresh;
     void refresh();
-    media.addEventListener?.('devicechange', refresh);
+    const onDeviceChange = () => { void refresh(); };
+    media.addEventListener?.('devicechange', onDeviceChange);
     return () => {
       cancelled = true;
-      media.removeEventListener?.('devicechange', refresh);
+      media.removeEventListener?.('devicechange', onDeviceChange);
     };
   }, []);
 

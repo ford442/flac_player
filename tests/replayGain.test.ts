@@ -55,7 +55,7 @@ describe('replayGain utils', () => {
     const tags = parseReplayGainFromCommon({
       replaygain_track_gain: { ratio: 0.5, dB: -6 },
       replaygain_album_gain: { ratio: 0.6, dB: -4.4 },
-      replaygain_track_peak: { ratio: 0.95 },
+      replaygain_track_peak: { ratio: 0.95, dB: -0.45 },
     });
     expect(tags.trackDb).toBe(-6);
     expect(tags.albumDb).toBe(-4.4);

@@ -26,6 +26,10 @@ jobs:
       - run: npm run typecheck
       - run: npm run verify:wasm
       - run: npm run build -- --env skipWasm=true
+      - name: Entry chunk budget (500 KiB)
+        run: npm run check:bundle
+      - name: Embeddable mini player builds
+        run: npm run build:embed
 
   unit-tests:
     runs-on: ubuntu-latest

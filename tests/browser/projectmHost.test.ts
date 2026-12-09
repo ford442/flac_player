@@ -5,6 +5,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { ProjectMEngine, type ProjectMWasmModule } from '../../src/projectm/ProjectMEngine';
 import { WASM_ASSETS, loadWasmScript } from '../../src/audio/wasmLoader';
+import { requestUrl } from '../helpers/requestUrl';
 
 const LINE_PRESET = `[preset00]
 fdecay=0
@@ -90,7 +91,7 @@ describe('projectM host (committed WASM)', () => {
       return module;
     },
     loadManifest: async () => PACK,
-    fetchImpl: async (input) => new Response(String(input).includes('broken') ? BROKEN_PRESET : LINE_PRESET),
+    fetchImpl: async (input) => new Response(requestUrl(input).includes('broken') ? BROKEN_PRESET : LINE_PRESET),
     initialPreset: () => 'A/line.milk',
     random: () => 0,
   });

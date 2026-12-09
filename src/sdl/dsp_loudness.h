@@ -13,7 +13,7 @@
 // hold. BS.1770 gating blocks are made of 100 ms steps, so this keeps one
 // weighted mean-square sum per 100 ms block instead: fixed size, no allocation,
 // and the momentary / short-term values equal libebur128's at every 100 ms
-// boundary (tests/native/dsp_loudness_golden.cpp).
+// boundary (tests/native/dsp_loudness_test.cpp).
 
 #include <cmath>
 

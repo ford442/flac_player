@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { PlaylistTrack } from '../src/types/library';
 import {
   getNextQueueIndex,

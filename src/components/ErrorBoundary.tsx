@@ -9,19 +9,19 @@ interface ErrorBoundaryState {
  * panel instead of unmounting the whole app to a blank page.
  */
 export class ErrorBoundary extends React.Component<{ children?: React.ReactNode }, ErrorBoundaryState> {
-  state: ErrorBoundaryState = { error: null };
+  override state: ErrorBoundaryState = { error: null };
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return { error };
   }
 
-  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+  override componentDidCatch(error: Error, info: React.ErrorInfo): void {
     console.error('[ErrorBoundary] render failed', error, info.componentStack);
   }
 
   private retry = () => this.setState({ error: null });
 
-  render() {
+  override render() {
     const { error } = this.state;
     if (!error) return this.props.children;
     return (

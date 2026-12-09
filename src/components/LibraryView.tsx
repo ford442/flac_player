@@ -1,12 +1,14 @@
-import React, { useMemo, useRef } from 'react';
+import React, { Suspense, lazy, useMemo, useRef } from 'react';
 import type { PlaylistTrack, TagInfo, LibraryStats } from '../types/library';
 import { TrackCard } from './library/TrackCard';
 import { TrackRow, TRACK_ROW_COLUMNS } from './library/TrackRow';
-import { TrackEditor } from './library/TrackEditor';
 import { useTrackEditing } from './library/useTrackEditing';
 import type { OfflineBadgeCallbacks, TrackItemActions } from './library/trackItem';
 import { useGridColumns, useWindowedRows } from './library/useWindowedRows';
 import { isLibraryTrack } from '../types/track';
+
+// Tag editing (TagInput, MusicBrainz lookup) only matters once a row is opened for edit.
+const TrackEditor = lazy(() => import(/* webpackChunkName: "track-editor" */ './library/TrackEditor').then((m) => ({ default: m.TrackEditor })));
 
 /** Grid gap (`gap-4`) and list header height, px; rows are measured once rendered. */
 const GRID_GAP_PX = 16;
@@ -88,7 +90,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     isLoading: track.id === loadingTrackId,
     isPlaying,
     editor: editing.state.trackId === track.id
-      ? <TrackEditor track={track} editing={editing} tagNames={tagNames} onNotify={onNotify} />
+      ? <Suspense fallback={null}><TrackEditor track={track} editing={editing} tagNames={tagNames} onNotify={onNotify} /></Suspense>
       : null,
     actions,
     offline,

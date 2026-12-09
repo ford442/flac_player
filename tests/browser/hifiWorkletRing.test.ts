@@ -85,7 +85,7 @@ async function clockSkew(backend: ConfigurableAudioBackend, frames: number[]): P
     await sleep(45);
     const recent = frames.slice(-256).filter((n) => n >= 0).sort((a, b) => a - b);
     const audible = recent[Math.floor(recent.length / 2)] / RATE;
-    skews.push(Math.abs(audible - backend.getCurrentTime()));
+    skews.push(Math.abs(audible - backend.getState().currentTime));
   }
   skews.sort((a, b) => a - b);
   return skews[4];
@@ -126,7 +126,7 @@ describe('worklet hi-fi transport', () => {
       await waitFor(() => tap.frames.some((n) => n >= 0));
       backend.seek(30);
       expect(await waitForFrameNear(tap.frames, 30 * RATE)).toBe(30 * RATE);
-      await waitFor(() => backend.getCurrentTime() > 30.15);
+      await waitFor(() => backend.getState().currentTime > 30.15);
       expect(await clockSkew(backend, tap.frames)).toBeLessThan(UI_TOLERANCE_S);
       expect(new Set(tap.blockLengths)).toEqual(new Set([512]));
     }));
@@ -145,7 +145,7 @@ describe('worklet hi-fi transport', () => {
       backend.seek(2);
       await waitFor(() => events.length > 0, 10_000);
       expect(events[0].alreadyPlayingNext).toBe(true);
-      expect(backend.getCurrentTime()).toBeLessThan(0.3);
+      expect(backend.getState().currentTime).toBeLessThan(0.3);
       await sleep(200);
       const at = tap.frames.indexOf(3 * RATE);
       expect(at).toBeGreaterThan(0);
@@ -168,9 +168,9 @@ describe('worklet hi-fi transport', () => {
       backend.seek(25); // back-to-back: the first restart is aborted mid-flight
       expect(backend.getState().isPlaying).toBe(false);
       tap.clear();
-      backend.play();
+      void backend.play();
       expect(await waitForFrameNear(tap.frames, 25 * RATE)).toBe(25 * RATE);
-      await waitFor(() => backend.getCurrentTime() > 25.2);
+      await waitFor(() => backend.getState().currentTime > 25.2);
       expect(await clockSkew(backend, tap.frames)).toBeLessThan(UI_TOLERANCE_S);
       // The decoder is running again (not parked on a stale fill).
       await waitFor(() => feeder().buffered > RATE * 2);
@@ -203,7 +203,7 @@ describe('worklet hi-fi load cancellation', () => {
         expect(played[0]).toBe(0);
         expect(played.every((n, i) => i === 0 || n === played[i - 1] + 1)).toBe(true);
         expect(backend.getState().duration).toBeCloseTo(40, 1);
-        await waitFor(() => backend.getCurrentTime() > 0.3);
+        await waitFor(() => backend.getState().currentTime > 0.3);
       });
     }
   );
@@ -276,9 +276,9 @@ describe('worklet hi-fi playback rate', () => {
         tap.clear();
         const ctx = manager.getContext();
         const t0 = ctx.currentTime;
-        const m0 = backend.getCurrentTime();
+        const m0 = backend.getState().currentTime;
         await sleep(1200);
-        const mediaPerSecond = (backend.getCurrentTime() - m0) / (ctx.currentTime - t0);
+        const mediaPerSecond = (backend.getState().currentTime - m0) / (ctx.currentTime - t0);
         expect(mediaPerSecond, `rate ${rate}`).toBeGreaterThan(rate - 0.12);
         expect(mediaPerSecond, `rate ${rate}`).toBeLessThan(rate + 0.12);
         expect(indexSlope(tap.frames), `rate ${rate}`).toBeCloseTo(rate, 2);
@@ -307,10 +307,10 @@ describe('worklet hi-fi playback rate', () => {
       backend.setPlaybackRate(0.5);
       backend.seek(10);
       tap.clear();
-      backend.play();
+      void backend.play();
       // Varispeed restarts on the exact target sample.
       expect(await waitForFrameNear(tap.frames, 10 * RATE)).toBe(10 * RATE);
-      await waitFor(() => backend.getCurrentTime() > 10.1);
+      await waitFor(() => backend.getState().currentTime > 10.1);
       expect(await clockSkew(backend, tap.frames)).toBeLessThan(UI_TOLERANCE_S);
       await waitFor(() => feeder.buffered > RATE * 2);
     });

@@ -1,5 +1,6 @@
 const path = require('path');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
+const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const CopyPlugin = require('copy-webpack-plugin');
 const { InjectManifest } = require('workbox-webpack-plugin');
 const webpack = require('webpack');
@@ -43,6 +44,7 @@ function wasmArtifactsPresent(publicDir) {
 module.exports = (env = {}, argv = {}) => {
   const { PUBLIC_PATH, envVars } = loadEnv(argv.mode === 'production' ? 'production' : 'development');
   const skipWasm = env.skipWasm === true || env.skipWasm === 'true';
+  const isProd = argv.mode === 'production';
   const publicDir = path.resolve(__dirname, 'public');
   const hasWasm = wasmArtifactsPresent(publicDir);
 
@@ -80,9 +82,21 @@ module.exports = (env = {}, argv = {}) => {
 
   return {
     entry: './src/index.tsx',
+    // Persistent cache for repeat builds (node_modules/.cache/webpack). DefinePlugin values come
+    // from .env files and --env / --devtool come from the CLI; webpack tracks neither, so they
+    // are part of the cache version.
+    cache: {
+      type: 'filesystem',
+      name: `${argv.mode || 'development'}-${hasWasm ? 'wasm' : 'nowasm'}`,
+      version: require('crypto').createHash('sha1').update(JSON.stringify({ envVars, env, argv })).digest('hex'),
+      buildDependencies: { config: [__filename] },
+    },
     output: {
       path: path.resolve(__dirname, 'dist'),
       filename: 'bundle.[contenthash].js',
+      // Split chunks carry readable names (webpackChunkName in the import() or a
+      // cacheGroup `name`), e.g. shader-gui.<hash>.js, not bundle.<hash>.js.
+      chunkFilename: '[name].[contenthash].js',
       // Fixed (not 'auto'): the flac-processor worklet chunk has no document or
       // importScripts to detect it from. Set PUBLIC_PATH for subpath deployments.
       publicPath: PUBLIC_PATH,
@@ -104,14 +118,31 @@ module.exports = (env = {}, argv = {}) => {
       rules: [
         {
           test: /\.tsx?$/,
-          // tsconfig has noEmit: true (tsc is type-check only); ts-loader must emit.
-          use: { loader: 'ts-loader', options: { compilerOptions: { noEmit: false } } },
+          use: {
+            loader: 'ts-loader',
+            options: {
+              // Types are checked by `npm run typecheck` (tsc -b, one project per runtime);
+              // webpack only transpiles, so workers, the service worker and the worklet
+              // bundle with the page's tsconfig without false DOM/WebWorker errors.
+              transpileOnly: true,
+              configFile: path.resolve(__dirname, 'tsconfig.app.json'),
+              compilerOptions: {
+                composite: false, declaration: false, emitDeclarationOnly: false, noEmit: false,
+              },
+            },
+          },
           exclude: /node_modules|src\/sdl\/build/,
         },
         {
-          // Tailwind v4 via postcss.config.mjs; src/index.css is the entry.
+          // Tailwind v4 via postcss.config.mjs; src/index.css is the entry. Production
+          // extracts a real stylesheet (about 140 KiB that would otherwise sit in the entry
+          // chunk and apply only after it runs); development keeps style-loader for HMR.
           test: /\.css$/,
-          use: ['style-loader', { loader: 'css-loader', options: { importLoaders: 1 } }, 'postcss-loader'],
+          use: [
+            isProd ? MiniCssExtractPlugin.loader : 'style-loader',
+            { loader: 'css-loader', options: { importLoaders: 1 } },
+            'postcss-loader',
+          ],
         },
         {
           // WGSL modules (src/shaders/*.wgsl) imported as `?raw` strings.
@@ -127,6 +158,9 @@ module.exports = (env = {}, argv = {}) => {
         templateParameters: { publicPath: PUBLIC_PATH },
       }),
       new webpack.DefinePlugin(envVars),
+      ...(isProd
+        ? [new MiniCssExtractPlugin({ filename: 'styles.[contenthash].css', chunkFilename: '[name].[contenthash].css' })]
+        : []),
       new CopyPlugin({ patterns: copyPatterns }),
       ...(argv.mode === 'production'
         ? [
@@ -188,16 +222,14 @@ module.exports = (env = {}, argv = {}) => {
     },
     // SDL player modules are dynamically imported when the user selects SDL backends.
     optimization: {
+      // Unnamed chunks (music-metadata's per-format parsers, the FLAC decoder, workers) are named
+      // after their modules, not 398.<hash>.js, so the network panel and bundle reports read.
+      chunkIds: 'named',
       splitChunks: {
         cacheGroups: {
           sdl3: {
             test: /[\\/]Sdl3AudioPlayer\.ts$/,
             name: 'sdl3-player',
-            chunks: 'async',
-          },
-          projectm: {
-            test: /[\\/]projectm[\\/]ProjectMEngine\.ts$/,
-            name: 'projectm-engine',
             chunks: 'async',
           },
         },

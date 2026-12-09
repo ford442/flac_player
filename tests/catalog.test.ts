@@ -9,7 +9,9 @@ import {
 import { markLibraryRowTrashed, patchLibraryRow, recordLibraryPlay } from '../src/catalog/libraryRows';
 import type { PlaylistTrack } from '../src/types/library';
 
-const song = (id: string, extra: Partial<PlaylistTrack> = {}): PlaylistTrack => ({
+/** `album` rides on the host's JSON but is not part of the player's own track type. */
+type HostSong = PlaylistTrack & { album?: string; year?: number };
+const song = (id: string, extra: Partial<HostSong> = {}): HostSong => ({
   id, source: 'library', name: id, url: `https://storage.test/${id}.flac`, ...extra,
 });
 const songs = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => song(`${prefix}${i}`));

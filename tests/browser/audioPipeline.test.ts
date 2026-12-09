@@ -139,7 +139,7 @@ describe('real browser audio pipeline', () => {
       expect(backend.getState().isPlaying).toBe(false);
       await new Promise((resolve) => window.setTimeout(resolve, 50));
       expect(manager.getContext().state).toBe('running');
-      backend.play();
+      void backend.play();
       expect(manager.getContext().state).toBe('running');
       expect(backend.getState().isPlaying).toBe(true);
     });

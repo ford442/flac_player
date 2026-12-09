@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useState } from 'react';
 import type { AudioOutputMode } from '../../types/audio';
 import { EQPanel, type AudioOutputControls } from '../EQPanel';
-import { CacheStatsPanel, StorageStatusPanel } from '../OfflineCache';
+import { CacheStatsPanel, StorageStatusPanel } from '../OfflineCachePanels';
 import type { GaplessMode } from '../../types/gapless';
 import type { ReplayGainMode } from '../../utils/replayGain';
 import type { LatencyMode } from '../../audio/sampleRatePolicy';

@@ -54,6 +54,12 @@ const { trackFromUrl } = await import('../src/utils/remoteTracks');
 const page = (prefix: string, n: number): PlaylistTrack[] =>
   Array.from({ length: n }, (_, i) => track(`${prefix}${i}`));
 
+/**
+ * First sync = open IndexedDB, migrate, walk the pages, write rows. Two of those in a row took
+ * ~1.3 s on a loaded runner, past vi.waitFor's 1 s default ('checking' !== 'down').
+ */
+const WAIT_MS = 10_000;
+
 function queryWrapper() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const Wrapper: React.FC<{ children?: React.ReactNode }> = ({ children }) => (
@@ -116,10 +122,10 @@ describe('library catalog (#258 bug 10, phase 1)', () => {
       ({ search }) => useLibraryCatalog({ ...DEFAULT_LIBRARY_FILTERS, search }),
       { wrapper: queryWrapper(), initialProps: { search: '' } },
     );
-    await vi.waitFor(() => expect(result.current.tracks).toHaveLength(library.length));
+    await vi.waitFor(() => expect(result.current.tracks).toHaveLength(library.length), { timeout: WAIT_MS });
 
     rerender({ search: 'bass' });
-    await vi.waitFor(() => expect(result.current.tracks).toHaveLength(30));
+    await vi.waitFor(() => expect(result.current.tracks).toHaveLength(30), { timeout: WAIT_MS });
     expect(result.current.tracks.every((t) => t.id.startsWith('bass-'))).toBe(true);
     expect(result.current.tags).toEqual([{ name: 'bass', count: 30 }]);
     expect(result.current.stats).toMatchObject({ total_tracks: library.length, rated_4plus: 30, untagged_count: UNTAGGED });
@@ -131,7 +137,7 @@ describe('library catalog (#258 bug 10, phase 1)', () => {
   it('serves the synced catalog, with real tags and stats, when the host is down (bug 12)', async () => {
     songApi.fetchSongPage.mockImplementation(async (offset: number) => (offset === 0 ? library : []));
     const first = renderHook(() => useLibraryCatalog(DEFAULT_LIBRARY_FILTERS), { wrapper: queryWrapper() });
-    await vi.waitFor(() => expect(first.result.current.backendStatus).toBe('up'));
+    await vi.waitFor(() => expect(first.result.current.backendStatus).toBe('up'), { timeout: WAIT_MS });
     first.unmount();
 
     songApi.fetchSongPage.mockRejectedValue(new TypeError('Failed to fetch'));
@@ -140,7 +146,7 @@ describe('library catalog (#258 bug 10, phase 1)', () => {
       () => useLibraryCatalog(DEFAULT_LIBRARY_FILTERS, { onOffline }),
       { wrapper: queryWrapper() },
     );
-    await vi.waitFor(() => expect(result.current.backendStatus).toBe('down'));
+    await vi.waitFor(() => expect(result.current.backendStatus).toBe('down'), { timeout: WAIT_MS });
     expect(result.current.offline).toBe(true);
     expect(onOffline).toHaveBeenCalledTimes(1);
     expect(result.current.tracks).toHaveLength(library.length);

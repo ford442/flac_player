@@ -8,7 +8,7 @@ import {
   type RangeByteReader,
   type RangeFetchProgress,
 } from '../utils/rangeFetch';
-import { abortError, throwIfAborted } from '../utils/abort';
+import { abortError, throwIfAborted, toError } from '../utils/abort';
 import { createTrackCacheWriter } from '../storage/trackCache';
 import { STREAMING_THRESHOLD_BYTES } from '../utils/playbackPath';
 import { locateFrame, readFlacHeader, syntheticFlacPrefix, type FlacStreamHeader } from './flacSeek';
@@ -475,7 +475,7 @@ export class HifiStreamSession {
         if (settled) return;
         settled = true;
         signal?.removeEventListener('abort', onAbort);
-        if (err) reject(err instanceof Error ? err : new Error(String(err)));
+        if (err) reject(toError(err));
         else resolve();
       };
       signal?.addEventListener('abort', onAbort, { once: true });

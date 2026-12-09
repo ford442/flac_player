@@ -200,7 +200,7 @@ export const ProjectMHost: React.FC<ProjectMHostProps> = ({
           accept=".milk,.prj,.txt"
           className="projectm-host__file-input"
           style={{ display: 'none' }}
-          onChange={onPresetFile}
+          onChange={(e) => void onPresetFile(e)}
         />
       </div>
       {favorites.length > 0 && (

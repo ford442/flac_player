@@ -431,7 +431,7 @@ export class AudioContextManager {
     const ctx = this.context as SinkAudioContext | null;
     if (!ctx || typeof ctx.setSinkId !== 'function') return;
     const target: SinkTarget = active ? SILENT_SINK : this.sinkId;
-    ctx.setSinkId(target).catch((err) => {
+    ctx.setSinkId(target).catch((err: unknown) => {
       console.warn('[AudioContextManager] setSinkId failed', { target, err });
     });
   }

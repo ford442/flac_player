@@ -23,8 +23,6 @@ import {
   reduceSpectrum,
 } from './reduce';
 import { clampFftSize, reduceFftSpectrum } from './fft';
-import { runWebGpuFft } from './webgpuFft';
-import { runWebGpuReduce } from './webgpuReduce';
 import { runWorkerChore } from './workerClient';
 import type { GpuChoreBackend, GpuChoreJob, GpuChorePrefer, GpuChoreResult } from './types';
 
@@ -112,6 +110,8 @@ async function tryWebGpu(job: GpuChoreJob, prefer: GpuChorePrefer): Promise<GpuC
 
   if (job.kind === 'fft_spectrum') {
     try {
+      // The WGSL pipelines load with the first GPU chore, not with the app.
+      const { runWebGpuFft } = await import(/* webpackChunkName: "gpu-chores-webgpu" */ './webgpuFft');
       const fft = await runWebGpuFft(device, job.pcm, binCount, channels, job.fftSize, job.signal);
       return finish({
         kind: job.kind,
@@ -129,6 +129,7 @@ async function tryWebGpu(job: GpuChoreJob, prefer: GpuChorePrefer): Promise<GpuC
   }
 
   try {
+    const { runWebGpuReduce } = await import(/* webpackChunkName: "gpu-chores-webgpu" */ './webgpuReduce');
     const gpu = await runWebGpuReduce(device, job.pcm, binCount, channels, job.kind, job.signal);
     const result: GpuChoreResult = {
       kind: job.kind,

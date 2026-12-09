@@ -2,6 +2,7 @@
 // Web Worker that wraps the WASM FLAC decoder.
 // Supports both full-file decode (decodeFile) and chunked/streaming decode.
 import { FLACDecoder } from '@wasm-audio-decoders/flac';
+import type { FlacWorkerReply, FlacWorkerRequest } from '../audio/flacDecoderProtocol';
 
 let decoder: FLACDecoder | null = null;
 
@@ -37,14 +38,18 @@ function interleave(decoded: {
   };
 }
 
-self.onmessage = async (e: MessageEvent) => {
+function reply(message: FlacWorkerReply, transfer: Transferable[] = []): void {
+  self.postMessage(message, transfer);
+}
+
+self.onmessage = async (e: MessageEvent<FlacWorkerRequest>) => {
   const { id, type, data } = e.data;
 
   try {
     if (type === 'init') {
       decoder = new FLACDecoder();
       await decoder.ready;
-      self.postMessage({ id, type: 'ready' });
+      reply({ id, type: 'ready' });
       return;
     }
 
@@ -54,7 +59,7 @@ self.onmessage = async (e: MessageEvent) => {
       }
       decoder = new FLACDecoder();
       await decoder.ready;
-      self.postMessage({ id, type: 'ready' });
+      reply({ id, type: 'ready' });
       return;
     }
 
@@ -65,10 +70,7 @@ self.onmessage = async (e: MessageEvent) => {
       const decoded = await decoder.decodeFile(uint8Data);
       const result = interleave(decoded);
 
-      self.postMessage(
-        { id, type: 'decoded', result },
-        [result.interleavedBuffer.buffer]
-      );
+      reply({ id, type: 'decoded', result }, [result.interleavedBuffer.buffer]);
       return;
     }
 
@@ -81,15 +83,12 @@ self.onmessage = async (e: MessageEvent) => {
       if (decoded.samplesDecoded === 0 && !decoded.errors?.length) {
         // No frames decoded yet (e.g. still parsing headers). Errored chunks
         // are reported even with 0 samples so the caller can fall back.
-        self.postMessage({ id, type: 'chunkDecoded', result: null });
+        reply({ id, type: 'chunkDecoded', result: null });
         return;
       }
 
       const result = interleave(decoded);
-      self.postMessage(
-        { id, type: 'chunkDecoded', result },
-        [result.interleavedBuffer.buffer]
-      );
+      reply({ id, type: 'chunkDecoded', result }, [result.interleavedBuffer.buffer]);
       return;
     }
 
@@ -99,19 +98,16 @@ self.onmessage = async (e: MessageEvent) => {
       const decoded = await decoder.flush();
 
       if (decoded.samplesDecoded === 0 && !decoded.errors?.length) {
-        self.postMessage({ id, type: 'flushed', result: null });
+        reply({ id, type: 'flushed', result: null });
         return;
       }
 
       const result = interleave(decoded);
-      self.postMessage(
-        { id, type: 'flushed', result },
-        [result.interleavedBuffer.buffer]
-      );
+      reply({ id, type: 'flushed', result }, [result.interleavedBuffer.buffer]);
       return;
     }
   } catch (err) {
-    self.postMessage({ id, type: 'error', error: (err as Error).message });
+    reply({ id, type: 'error', error: err instanceof Error ? err.message : String(err) });
   }
 };
 

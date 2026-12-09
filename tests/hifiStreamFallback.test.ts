@@ -60,7 +60,7 @@ function fakeDecoder(script: Array<{ from: number; frames: number; errors?: numb
 /** 4 MiB of input: 16 reader chunks at the default 256 KiB. */
 function openedTrack(): OpenedHifiTrack {
   const reader = createBlobReader(new Blob([new Uint8Array(4 * 1024 * 1024)]));
-  return { url: 'https://example.test/song.flac', reader, header: null, duration: null };
+  return { url: 'https://example.test/song.flac', reader, remote: null, header: null, duration: null };
 }
 
 async function run(opened: OpenedHifiTrack, decoder: StreamingDecoder, startSeconds = 0) {

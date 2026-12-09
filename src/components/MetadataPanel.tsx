@@ -3,7 +3,7 @@
 // Tags/specs/cover art come from useTrackMetadata (ranged header reads, persisted cache).
 import { useState } from 'react';
 import { ownsFile, useTrackMetadata } from '../hooks/useTrackMetadata';
-import { formatChannelCount, formatDuration } from '../utils/trackMetadata';
+import { formatChannelCount, formatDuration } from '../utils/trackMetadataFormat';
 import './MetadataPanel.css';
 
 interface TrackInfo {

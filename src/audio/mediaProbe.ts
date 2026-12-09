@@ -101,6 +101,8 @@ class SharedTask<T> {
       signal?.addEventListener('abort', onAbort, { once: true });
       this.promise.then(
         (value) => { signal?.removeEventListener('abort', onAbort); leave(); resolve(value); },
+        // The shared probe's own rejection reason passes through untouched.
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
         (err: unknown) => { signal?.removeEventListener('abort', onAbort); leave(); reject(err); },
       );
     });
@@ -248,7 +250,7 @@ export function readProbeMetadata(probe: MediaProbe, signal?: AbortSignal): Prom
     const created: SharedTask<TrackMetadata | null> = new SharedTask(
       async (taskSignal) => {
         // Loaded on demand: music-metadata stays out of a start that needs no tags.
-        const { loadRemoteTrackMetadata } = await import('../utils/trackMetadata');
+        const { loadRemoteTrackMetadata } = await import(/* webpackChunkName: "tag-parser" */ '../utils/trackMetadata');
         return loadRemoteTrackMetadata(probe.url, taskSignal, { bytes: probe.head, total: probe.size });
       },
       () => { if (metadataTasks.get(probe) === created) metadataTasks.delete(probe); },

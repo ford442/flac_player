@@ -36,7 +36,7 @@ const corpPlugin = {
 };
 
 clientsClaim();
-self.skipWaiting();
+void self.skipWaiting();
 cleanupOutdatedCaches();
 
 // __WB_MANIFEST is injected by workbox-webpack-plugin InjectManifest
@@ -144,7 +144,7 @@ registerRoute(
 const activeDownloads = new Map<string, AbortController>();
 
 function postToClients(message: SWServerMessage): void {
-  self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(clients => {
+  void self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(clients => {
     clients.forEach(client => client.postMessage(message));
   });
 }
@@ -179,7 +179,6 @@ async function downloadTrackInBackground(
   const chunks: Uint8Array[] = [];
   let received = 0;
 
-  // eslint-disable-next-line no-constant-condition
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -211,7 +210,7 @@ self.addEventListener('message', (event: ExtendableMessageEvent) => {
   if (!data || typeof data !== 'object' || !('type' in data)) return;
 
   if (data.type === 'SKIP_WAITING') {
-    self.skipWaiting();
+    void self.skipWaiting();
     return;
   }
 
