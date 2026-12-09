@@ -24,8 +24,6 @@ export interface AudioOutputControls {
   onRevealDevices?: () => void;
   onSelectOutputDevice: (deviceId?: string, label?: string) => Promise<void>;
   info: AudioOutputInfo | null;
-  /** The WASM engine output mode is selected. */
-  externalPlayback: boolean;
   /** AudioContext renderSizeHint (callback quantum). Omitted → row hidden. */
   renderSize?: {
     mode: RenderSizeMode;
@@ -39,8 +37,7 @@ function formatMs(seconds: number | null): string {
   return seconds === null ? '—' : `${(seconds * 1000).toFixed(1)} ms`;
 }
 
-function formatDspEngine({ info, externalPlayback }: AudioOutputControls): string {
-  if (externalPlayback) return 'WASM engine';
+function formatDspEngine({ info }: AudioOutputControls): string {
   if (!info) return '—';
   return info.dspEngine === 'wasm' ? 'Worklet WASM' : 'Web Audio nodes';
 }
@@ -453,7 +450,7 @@ export const EQPanel: React.FC<EQPanelProps> = ({
             <dt className="text-gray-400">EQ / limiter</dt>
             <dd
               className="font-mono text-purple-300"
-              title="Who runs EQ, ReplayGain and the limiter. WASM = dsp_chain.h, the same code on SDL and Web Audio."
+              title="Who runs EQ, ReplayGain and the limiter. WASM = dsp_chain.h in the dsp-chain worklet; Web Audio = the node fallback."
             >
               {formatDspEngine(audioOutput)}
             </dd>
@@ -539,11 +536,6 @@ export const EQPanel: React.FC<EQPanelProps> = ({
               This browser cannot route Web Audio to another device; the system default is used.
             </p>
           )}
-          {audioOutput.externalPlayback && (
-            <p className="text-xs text-gray-400 mt-2">
-              This output device also applies to the WASM engine.
-            </p>
-          )}
         </div>
       )}
 
@@ -593,9 +585,9 @@ export const EQPanel: React.FC<EQPanelProps> = ({
         )}
         <p className="text-xs text-gray-400 mt-2">
           {gaplessMode === 'gapless'
-            ? 'Pre-buffers the next track for seamless playback on streaming and buffered backends.'
+            ? 'Pre-buffers the next track: sample-exact on the Engine, within ~50 ms on Native streaming.'
             : gaplessMode === 'crossfade'
-              ? 'Crossfade works on native streaming; buffered backends use gapless handoff when overlap is minimal.'
+              ? 'Equal-power crossfade into the next track on both outputs.'
               : 'Tracks stop at the end before the next loads.'}
         </p>
       </div>

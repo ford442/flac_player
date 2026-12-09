@@ -93,12 +93,12 @@ registerRoute(
   }),
 );
 
-/** Static WASM glue – cache-first for offline SDL / projectM. */
+/** Static WASM glue – cache-first for the offline engine / DSP chain and projectM. */
 registerRoute(
   ({ url, request }) => request.method === 'GET'
     && url.origin === self.location.origin
     && /\.(wasm|js)$/.test(url.pathname)
-    && /\/(sdl-audio|projectm)/.test(url.pathname),
+    && /\/(dsp-chain|projectm)/.test(url.pathname),
   new CacheFirst({
     cacheName: 'flac-player-wasm-v2',
     plugins: [

@@ -1,14 +1,13 @@
 import type { AudioOutputMode } from '../types/audio';
-import { sharedPlayRingSupported } from './worklets/playRingSAB';
 
 /**
- * Why `mode` cannot run on this page, or null when it can. The WASM engine is a `-pthread`
- * build: without cross-origin isolation (COOP/COEP) there is no SharedArrayBuffer
- * and the module cannot start, so the pickers disable it instead of failing later.
+ * Why `mode` cannot run on this page, or null when it can. The engine needs AudioWorklet
+ * and module workers; it runs with or without cross-origin isolation (without it the
+ * worker hands the processor transferred chunks instead of a shared ring).
  */
 export function outputModeUnavailableReason(mode: AudioOutputMode): string | null {
-  if (mode === 'sdl' && !sharedPlayRingSupported()) {
-    return 'needs cross-origin isolation (COOP/COEP)';
+  if (mode === 'engine' && (typeof AudioWorkletNode === 'undefined' || typeof Worker === 'undefined')) {
+    return 'needs AudioWorklet and module workers';
   }
   return null;
 }

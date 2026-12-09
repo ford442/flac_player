@@ -8,6 +8,7 @@ import type { PlaylistTrack } from '../types/library';
 import type { RepeatMode } from '../storage/queueStorage';
 import {
   DEFAULT_AUDIO_BACKEND_CAPABILITIES,
+  DEFAULT_OUTPUT_MODE,
   type AudioBackendCapabilities,
   type AudioOutputMode,
 } from '../types/audio';
@@ -44,6 +45,7 @@ export interface QueueState {
 }
 
 export interface SettingsState {
+  /** The user's choice; a listening room plays through `native` without changing it. */
   outputMode: AudioOutputMode;
   volume: number;
   muted: boolean;
@@ -83,7 +85,7 @@ export function createPlayerStore(settings: Partial<SettingsState> = {}): Player
     transport: INITIAL_TRANSPORT,
     clock: { position: 0, duration: 0 },
     queue: EMPTY_QUEUE,
-    settings: { outputMode: 'streaming', volume: 1, muted: false, ...settings },
+    settings: { outputMode: DEFAULT_OUTPUT_MODE, volume: 1, muted: false, ...settings },
     errors: { lastError: null, toasts: [] },
   }));
 }

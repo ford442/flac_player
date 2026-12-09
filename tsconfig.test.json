@@ -15,7 +15,6 @@
   },
   "include": ["tests/**/*", "src/**/*"],
   "exclude": [
-    "src/sdl/build",
     // Declare `process` / `self` for webpack-built runtimes; here Node's own types apply.
     "src/env.d.ts",
     "src/sw/workbox-env.d.ts"

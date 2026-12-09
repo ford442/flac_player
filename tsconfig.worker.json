@@ -11,12 +11,19 @@
   },
   "include": [
     "src/workers/**/*",
-    "src/audio/flacDecoderProtocol.ts",
+    "src/audio/engine/engineMessages.ts",
+    "src/audio/engine/engineRing.ts",
+    "src/audio/engine/engineWasm.ts",
+    "src/audio/flacSeek.ts",
     "src/catalog/folderScanCore.ts",
     "src/catalog/scanWorkerProtocol.ts",
     "src/storage/folderWalk.ts",
+    "src/storage/trackCacheTee.ts",
     "src/types/library.ts",
     "src/types/track.ts",
+    "src/utils/abort.ts",
+    "src/utils/playbackPath.ts",
+    "src/utils/rangeFetch.ts",
     "src/utils/replayGain.ts"
   ]
 }

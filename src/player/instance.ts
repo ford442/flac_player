@@ -4,7 +4,7 @@
 
 import { PlaybackEngine } from './PlaybackEngine';
 import { browserEngineDeps } from './engineDeps';
-import { readStoredVolume } from './persistence';
+import { readStoredOutputMode, readStoredVolume } from './persistence';
 import { createPlayerStore, type PlayerStore } from './playerStore';
 
 export interface PlayerInstance {
@@ -16,7 +16,7 @@ let defaultPlayer: PlayerInstance | null = null;
 
 export function getDefaultPlayer(): PlayerInstance {
   if (!defaultPlayer) {
-    const store = createPlayerStore({ volume: readStoredVolume() });
+    const store = createPlayerStore({ volume: readStoredVolume(), outputMode: readStoredOutputMode() });
     defaultPlayer = { store, engine: new PlaybackEngine(store, browserEngineDeps()) };
   }
   return defaultPlayer;

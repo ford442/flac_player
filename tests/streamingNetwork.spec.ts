@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { startAudioHost, type AudioHost, type HostedRequest } from './helpers/audioHost';
-import { mockLibraryApi, stubWasmBackendImports } from './helpers/playwrightApi';
+import { mockLibraryApi } from './helpers/playwrightApi';
 import {
   captureAnalysers,
   durationSeconds,
@@ -60,7 +60,6 @@ const row = (id: string, title: string, path: string, extra: Partial<CatalogRow>
 
 async function openApp(page: Page, tracks: CatalogRow[], storage: Record<string, string> = {}): Promise<void> {
   await captureAnalysers(page);
-  await stubWasmBackendImports(page);
   if (Object.keys(storage).length > 0) {
     await page.addInitScript((entries) => {
       for (const [key, value] of Object.entries(entries)) localStorage.setItem(key, value);

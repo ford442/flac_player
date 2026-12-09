@@ -12,23 +12,12 @@ export interface GaplessSettings {
   crossfadeMs: number;
 }
 
-export interface PreloadNextOptions {
-  /** Fetched, unless `blob` is set (then only the successor's identity). */
-  url: string;
-  /** Library metadata duration (seconds); header parse refines this when available. */
-  duration?: number;
-  /** A local successor's file (#284). Backends that cannot use it skip the preload. */
-  blob?: Blob;
-  /** Catalog size in bytes: saves the size request. */
-  size?: number;
-  /** Tee the successor's download into the offline cache when it plays (the streaming facade). */
-  cache?: boolean;
-  /** Ends the preload: its requests stop. The engine aborts it when the successor changes. */
-  signal?: AbortSignal;
-}
-
 export interface TrackTransitionEvent {
-  /** Next track is already playing — UI should advance index without reloading. */
+  /**
+   * The preloaded successor is playing — the engine advances the queue cursor without a
+   * reload. A crossfade reports it when the fade starts (the successor's clock starts at
+   * 0 there), a gapless transition at the boundary.
+   */
   alreadyPlayingNext: boolean;
 }
 

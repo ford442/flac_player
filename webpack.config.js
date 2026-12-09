@@ -32,13 +32,15 @@ function loadEnv(mode) {
   return { PUBLIC_PATH: publicPath, envVars };
 }
 
-const SDL_ARTIFACTS = [
-  'sdl-audio.js',
-  'sdl-audio.wasm',
+// The engine (mixer + sinc converter) and the speaker DSP chain both run public/dsp-chain.wasm
+// (npm run build:wasm:dsp); CI builds from the committed binaries.
+const ENGINE_ARTIFACTS = [
+  'dsp-chain.js',
+  'dsp-chain.wasm',
 ];
 
 function wasmArtifactsPresent(publicDir) {
-  return SDL_ARTIFACTS.every(name => fs.existsSync(path.join(publicDir, name)));
+  return ENGINE_ARTIFACTS.every(name => fs.existsSync(path.join(publicDir, name)));
 }
 
 module.exports = (env = {}, argv = {}) => {
@@ -50,8 +52,8 @@ module.exports = (env = {}, argv = {}) => {
 
   if (!skipWasm && !hasWasm) {
     console.warn(
-      '[webpack] SDL WASM artifacts missing in public/. ' +
-      'Run `npm run build:wasm` or build with `--env skipWasm=true` (CI uses pre-committed binaries).'
+      '[webpack] Engine WASM artifacts (dsp-chain.*) missing in public/. ' +
+      'Run `npm run build:wasm:dsp` or build with `--env skipWasm=true` (CI uses pre-committed binaries).'
     );
   }
 
@@ -60,18 +62,12 @@ module.exports = (env = {}, argv = {}) => {
     { from: 'public/icons', to: 'icons' },
     // Small UMD wrapper + worker for client-side convert (core WASM loaded from CDN).
     { from: 'public/ffmpeg', to: 'ffmpeg' },
-    // HQ resampler (src/audio/resampler.ts); linear fallback when absent.
-    { from: 'public/speex-resampler.*', to: '[name][ext]', noErrorOnMissing: true },
     { from: 'public/dsp-chain.*', to: '[name][ext]', noErrorOnMissing: true },
   ];
 
-  if (hasWasm) {
-    copyPatterns.push(
-      { from: 'public/sdl-audio.*', to: '[name][ext]' },
-    );
-  } else if (!skipWasm) {
+  if (!hasWasm && !skipWasm) {
     throw new Error(
-      'SDL WASM artifacts missing. Run `npm run build:wasm` or pass --env skipWasm=true.'
+      'Engine WASM artifacts (dsp-chain.*) missing. Run `npm run build:wasm:dsp` or pass --env skipWasm=true.'
     );
   }
 
@@ -97,7 +93,7 @@ module.exports = (env = {}, argv = {}) => {
       // Split chunks carry readable names (webpackChunkName in the import() or a
       // cacheGroup `name`), e.g. shader-gui.<hash>.js, not bundle.<hash>.js.
       chunkFilename: '[name].[contenthash].js',
-      // Fixed (not 'auto'): the flac-processor worklet chunk has no document or
+      // Fixed (not 'auto'): the engine-processor worklet chunk has no document or
       // importScripts to detect it from. Set PUBLIC_PATH for subpath deployments.
       publicPath: PUBLIC_PATH,
       // AudioWorkletGlobalScope has no `self` (dev HMR runtime in the worklet chunk).
@@ -110,7 +106,7 @@ module.exports = (env = {}, argv = {}) => {
     module: {
       parser: {
         javascript: {
-          // `context.audioWorklet.addModule(new URL('…flacProcessor.ts', import.meta.url))`
+          // `context.audioWorklet.addModule(new URL('…engineProcessor.ts', import.meta.url))`
           // becomes its own bundled entry, so the processor can import shared modules.
           worker: ['*context.audioWorklet.addModule()', '...'],
         },
@@ -131,7 +127,7 @@ module.exports = (env = {}, argv = {}) => {
               },
             },
           },
-          exclude: /node_modules|src\/sdl\/build/,
+          exclude: /node_modules/,
         },
         {
           // Tailwind v4 via postcss.config.mjs; src/index.css is the entry. Production
@@ -220,19 +216,15 @@ module.exports = (env = {}, argv = {}) => {
         'Cross-Origin-Embedder-Policy': 'require-corp',
       },
     },
-    // SDL player modules are dynamically imported when the user selects SDL backends.
     optimization: {
       // Unnamed chunks (music-metadata's per-format parsers, the FLAC decoder, workers) are named
       // after their modules, not 398.<hash>.js, so the network panel and bundle reports read.
       chunkIds: 'named',
       splitChunks: {
-        cacheGroups: {
-          sdl3: {
-            test: /[\\/]Sdl3AudioPlayer\.ts$/,
-            name: 'sdl3-player',
-            chunks: 'async',
-          },
-        },
+        // webpack's 'async', minus the engine processor (EngineBackend.ts names it): an
+        // AudioWorkletGlobalScope has no importScripts, so a module it shares with the
+        // engine worker (engineRing.ts) must not move to a split chunk it cannot load.
+        chunks: (chunk) => !chunk.canBeInitial() && chunk.name !== 'engine-processor',
       },
     },
   };

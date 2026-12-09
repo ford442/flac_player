@@ -1,7 +1,7 @@
 import { instantiateDspAnalysis, loadDspAnalysisInstance } from './dspAnalysisInstance';
 
 /**
- * `fft_spectrum` from src/sdl/dsp_fft.h, compiled into public/dsp-chain.wasm.
+ * `fft_spectrum` from src/engine/dsp_fft.h, compiled into public/dsp-chain.wasm.
  *
  * Runs on the main-thread analysis instance of the module the dsp-chain worklet
  * runs (dspAnalysisInstance.ts: its own memory, shared with the loudness meter;

@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
 // #259 D: the production build, served with the deploy headers, must be
-// cross-origin isolated (SAB play ring, analysis tap, SDL3 pthreads), and COEP
+// cross-origin isolated (SharedArrayBuffer engine rings and analysis tap), and COEP
 // must not block any of the build's own assets.
 
 test('production build is cross-origin isolated', async ({ page }) => {

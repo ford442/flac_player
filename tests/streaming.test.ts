@@ -4,12 +4,7 @@ import {
   fetchByteRange,
   streamRemoteAudio,
 } from '../src/utils/rangeFetch';
-import {
-  selectDecodeStrategy,
-  isFlacUrl,
-  STREAMING_THRESHOLD_BYTES,
-  describePlaybackPath,
-} from '../src/utils/playbackPath';
+import { isFlacUrl, describePlaybackPath } from '../src/utils/playbackPath';
 
 describe('rangeFetch', () => {
   const originalFetch = global.fetch;
@@ -86,52 +81,13 @@ describe('rangeFetch', () => {
 describe('playbackPath', () => {
   it('detects FLAC URLs', () => {
     expect(isFlacUrl('https://storage.example.com/music/song.flac')).toBe(true);
+    expect(isFlacUrl('https://storage.example.com/music/song.FLAC?x=1')).toBe(true);
     expect(isFlacUrl('https://storage.example.com/music/song.wav')).toBe(false);
   });
 
-  it('selects hifi-stream for large FLAC in streaming mode', () => {
-    const strategy = selectDecodeStrategy(STREAMING_THRESHOLD_BYTES + 1, {
-      outputMode: 'streaming',
-      url: 'https://example.com/big.flac',
-    });
-    expect(strategy).toBe('hifi-stream');
-    expect(describePlaybackPath(strategy).label).toBe('Hi-Fi streaming');
+  it('labels the three paths of the two outputs (#294)', () => {
+    expect(describePlaybackPath('engine-stream').label).toBe('Engine streaming');
+    expect(describePlaybackPath('engine-decoded').label).toBe('Engine (browser decode)');
+    expect(describePlaybackPath('native-stream').label).toBe('Native streaming');
   });
-
-  it('streams every FLAC in streaming mode, whatever its size', () => {
-    for (const size of [1024 * 1024, STREAMING_THRESHOLD_BYTES - 1, null]) {
-      expect(selectDecodeStrategy(size, { outputMode: 'streaming', url: 'https://example.com/small.flac' })).toBe('hifi-stream');
-    }
-  });
-
-  it('still decodes small FLAC whole in the worklet and SDL modes (best seek)', () => {
-    for (const outputMode of ['worklet', 'sdl'] as const) {
-      expect(selectDecodeStrategy(1024 * 1024, { outputMode, url: 'https://example.com/small.flac' })).toBe('buffered');
-    }
-  });
-
-  it('selects native-stream for non-FLAC', () => {
-    const strategy = selectDecodeStrategy(STREAMING_THRESHOLD_BYTES + 1, {
-      outputMode: 'streaming',
-      url: 'https://example.com/track.wav',
-    });
-    expect(strategy).toBe('native-stream');
-  });
-
-  it('auto-upgrades worklet mode to hifi-stream for large files', () => {
-    const strategy = selectDecodeStrategy(100 * 1024 * 1024, {
-      outputMode: 'worklet',
-      url: 'https://example.com/huge.flac',
-    });
-    expect(strategy).toBe('hifi-stream');
-  });
-
-  it('auto-upgrades sdl mode to hifi-stream for large files', () => {
-    const strategy = selectDecodeStrategy(100 * 1024 * 1024, {
-      outputMode: 'sdl',
-      url: 'https://example.com/huge.flac',
-    });
-    expect(strategy).toBe('hifi-stream');
-  });
-
 });

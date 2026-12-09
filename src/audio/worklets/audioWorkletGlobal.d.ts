@@ -24,3 +24,6 @@ declare function registerProcessor(
 
 /** Global in AudioWorkletGlobalScope only — do not use from main-thread code. */
 declare const sampleRate: number;
+
+/** AudioContext time of the current render quantum (AudioWorkletGlobalScope only). */
+declare const currentTime: number;

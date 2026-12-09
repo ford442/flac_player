@@ -23,7 +23,7 @@ const EMPTY: GpuChoresOverviewState = {
 
 /**
  * Build a scrubber peak pyramid after decode, off the audio callback.
- * Streaming backends without a decoded PCM buffer keep the empty overview.
+ * Outputs without a decoded PCM buffer (both, since #294: the engine streams) keep the empty overview.
  */
 export function useGpuChoresOverview(args: {
   trackKey: string | null;

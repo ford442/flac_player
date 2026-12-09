@@ -3,7 +3,7 @@ import { loadDspWasm } from './DspChainNode';
 /**
  * One main-thread instance of public/dsp-chain.wasm for analysis readers:
  * `fft_spectrum` (src/audio/wasmFft.ts) and the EBU R128 meter
- * (src/audio/loudnessMeter.ts, src/sdl/dsp_loudness.h). It has its own memory;
+ * (src/audio/loudnessMeter.ts, src/engine/dsp_loudness.h). It has its own memory;
  * the dsp-chain worklet's instance is never touched, and nothing here runs on
  * the audio thread. The module has no imports, so instantiation is synchronous.
  */

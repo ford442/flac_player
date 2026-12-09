@@ -1,5 +1,12 @@
 import { vi } from 'vitest';
-import { DEFAULT_AUDIO_BACKEND_CAPABILITIES, type AudioPlaybackState, type ConfigurableAudioBackend } from '../../src/types/audio';
+import {
+  DEFAULT_AUDIO_BACKEND_CAPABILITIES,
+  type AudioBackend,
+  type AudioBackendCapabilities,
+  type AudioPlaybackState,
+  type AudioSource,
+  type BackendLoadOptions,
+} from '../../src/types/audio';
 import type { TrackTransitionEvent } from '../../src/types/gapless';
 import type { PlaylistTrack } from '../../src/types/library';
 import { PlaybackEngine, type EngineDeps } from '../../src/player/PlaybackEngine';
@@ -18,28 +25,36 @@ function deferred(): Deferred {
   return { promise, resolve, reject };
 }
 
+/** A source's name in these tests: its URL, or the file's name. */
+export const sourceName = (source: AudioSource): string =>
+  'url' in source ? source.url : 'blob' in source ? source.name : source.name ?? 'bytes';
+
 /**
- * Backend double for engine tests. Loads resolve at once unless `holdLoads` is
- * set; then each `loadFromURL` waits for `releaseLoad(url)`. With `abortable`, a held
- * load also ends (rejecting with an AbortError) as soon as its `signal` aborts, as the
- * real backends do.
+ * Backend double for engine tests (the #294 contract). Loads resolve at once unless
+ * `holdLoads` is set; then each `load` waits for `releaseLoad(name)`, the source's URL or
+ * file name. With `abortable`, a held load also ends (rejecting with an AbortError) as soon
+ * as its `signal` aborts, as the real backends do. The `native` mode does not take local
+ * files, like NativeStreamingBackend.
  */
-export class FakeBackend {
+export class FakeBackend implements AudioBackend {
   static created: FakeBackend[] = [];
   state: AudioPlaybackState = { isPlaying: false, currentTime: 0, duration: 0, isLoading: false };
+  /** The source the last finished load played (URL or file name). */
   loadedUrl: string | null = null;
   holdLoads = false;
   abortable = false;
+  capabilities: AudioBackendCapabilities;
   readonly pending = new Map<string, Deferred>();
   private onState?: (state: AudioPlaybackState) => void;
   private onEnded?: (event?: TrackTransitionEvent) => void;
 
   initialize = vi.fn(async () => {});
   destroy = vi.fn();
-  loadFromURL = vi.fn(async (url: string, options?: { signal?: AbortSignal }) => {
+  load = vi.fn(async (source: AudioSource, options?: BackendLoadOptions) => {
+    const name = sourceName(source);
     if (this.holdLoads) {
       const d = deferred();
-      this.pending.set(url, d);
+      this.pending.set(name, d);
       const { signal } = options ?? {};
       if (this.abortable && signal) {
         const abort = () => d.reject(new DOMException('Aborted', 'AbortError'));
@@ -48,12 +63,11 @@ export class FakeBackend {
       }
       await d.promise;
     }
-    this.loadedUrl = url;
-    this.state = { isPlaying: false, currentTime: 0, duration: 100, isLoading: false };
+    this.loadedUrl = name;
+    this.state = { isPlaying: false, currentTime: options?.startAt ?? 0, duration: 100, isLoading: false };
   });
-  loadFromArrayBuffer = vi.fn(async () => {
-    this.state = { isPlaying: false, currentTime: 0, duration: 100, isLoading: false };
-  });
+  preload = vi.fn();
+  clearPreload = vi.fn();
   play = vi.fn(async () => { this.state = { ...this.state, isPlaying: true }; this.emit(); });
   pause = vi.fn(() => { this.state = { ...this.state, isPlaying: false }; this.emit(); });
   stop = vi.fn(() => { this.state = { ...this.state, isPlaying: false, currentTime: 0 }; this.emit(); });
@@ -62,21 +76,27 @@ export class FakeBackend {
   setPlaybackRate = vi.fn();
   setEQGains = vi.fn();
   setGaplessSettings = vi.fn();
-  setNativeOnly = vi.fn();
-  preloadNext = vi.fn();
-  clearPreload = vi.fn();
   setReplayGainLinear = vi.fn();
   setReplayGainLimiter = vi.fn();
 
-  constructor(readonly mode: string) { FakeBackend.created.push(this); }
+  constructor(readonly mode: string) {
+    this.capabilities = mode === 'native'
+      ? { ...DEFAULT_AUDIO_BACKEND_CAPABILITIES, localFiles: false, crossfade: false }
+      : DEFAULT_AUDIO_BACKEND_CAPABILITIES;
+    FakeBackend.created.push(this);
+  }
 
   setStateChangeCallback(cb: (state: AudioPlaybackState) => void): void { this.onState = cb; }
   setOnEndedCallback(cb?: (event?: TrackTransitionEvent) => void): void { this.onEnded = cb; }
   getState(): AudioPlaybackState { return { ...this.state }; }
-  getCapabilities() { return DEFAULT_AUDIO_BACKEND_CAPABILITIES; }
+  getCapabilities(): AudioBackendCapabilities { return this.capabilities; }
   getAnalyser() { return null; }
   getPlaybackPath() { return null; }
+  getDecodedPcm() { return null; }
+  getSyncClock() { return null; }
 
+  /** The names of every source `load` was called with, in order. */
+  loads(): string[] { return this.load.mock.calls.map((c) => sourceName(c[0])); }
   emit(): void { this.onState?.(this.getState()); }
   /** Report progress the way timeupdate / worklet position messages do. */
   report(patch: Partial<AudioPlaybackState>): void { this.state = { ...this.state, ...patch }; this.emit(); }
@@ -85,7 +105,7 @@ export class FakeBackend {
     this.emit();
     this.onEnded?.(event);
   }
-  releaseLoad(url: string): void { this.pending.get(url)?.resolve(); }
+  releaseLoad(name: string): void { this.pending.get(name)?.resolve(); }
 }
 
 export const track = (id: string, overrides: Partial<PlaylistTrack> = {}): PlaylistTrack => ({
@@ -98,13 +118,11 @@ export function makeEngine(overrides: Partial<EngineDeps> = {}) {
   let now = 0;
   const graphListeners = new Set<() => void>();
   const deps: EngineDeps = {
-    createBackend: vi.fn(async (mode: string) => new FakeBackend(mode) as unknown as ConfigurableAudioBackend),
+    createBackend: vi.fn(async (mode: string) => new FakeBackend(mode)),
     subscribeGraphRecreated: (listener) => { graphListeners.add(listener); return () => { graphListeners.delete(listener); }; },
     unlockAudio: vi.fn(),
     setPlaybackActive: vi.fn(),
     candidateUrls: (url) => [url],
-    fetchTrackBytes: async () => new ArrayBuffer(8),
-    probeContentLength: async () => 1000,
     recordPlay: vi.fn(),
     enrichReplayGain: async (t) => t,
     readLocalFile: async (file) => ({ id: `local-${file.name}`, source: 'local', file, name: file.name, url: 'blob:x' }),

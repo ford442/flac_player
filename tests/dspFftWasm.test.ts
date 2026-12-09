@@ -10,7 +10,7 @@ import {
   reduceFftSpectrum,
 } from '../src/gpu-chores/fft';
 
-// Golden checks for src/sdl/dsp_fft.h compiled into public/dsp-chain.wasm
+// Golden checks for src/engine/dsp_fft.h compiled into public/dsp-chain.wasm
 // (src/dsp/dsp_wasm_entry.cpp `fft_spectrum`), driven through WasmFft exactly as
 // the live spectrum hook does. The f64 JS golden (src/gpu-chores/fft.ts) is the
 // definition; dsp_fft.h computes in f32 like the WGSL kernel, so the documented

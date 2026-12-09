@@ -53,7 +53,7 @@ test.describe('Local folders (#284)', () => {
     });
   });
 
-  test('grant a folder, list its FLAC files, survive a reload, play on the hi-fi path', async ({ page }) => {
+  test('grant a folder, list its FLAC files, survive a reload, play on the engine streaming path', async ({ page }) => {
     const localRequests: string[] = [];
     page.on('request', (r) => { if (r.url().startsWith('local:')) localRequests.push(r.url()); });
 
@@ -88,7 +88,7 @@ test.describe('Local folders (#284)', () => {
     await expect(page.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 20_000 });
 
     await page.getByRole('button', { name: '⚙️ Settings' }).click();
-    await expect(page.getByText('Hi-Fi streaming', { exact: true })).toBeVisible();
+    await expect(page.getByText('Engine streaming', { exact: true })).toBeVisible();
     expect(localRequests).toEqual([]);
   });
 

@@ -67,7 +67,7 @@ describe('resume position (#258 bug 4)', () => {
     reloaded.engine.setQueue(saved!.tracks, { currentIndex: saved!.currentIndex });
     await reloaded.engine.play();
     await reloaded.flush();
-    expect(reloaded.backend().seek).toHaveBeenCalledWith(42.5);
+    expect(reloaded.backend().load.mock.calls.at(-1)![1]).toMatchObject({ startAt: 42.5 });
   });
 
   it('does not save for shared playlists or room guests', async () => {

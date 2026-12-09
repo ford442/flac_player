@@ -14,7 +14,7 @@ import { usePlaylists } from '../hooks/usePlaylists';
 import { isAudioContextSinkSupported, sharedAudioContextManager } from '../audio/AudioContextManager';
 import { isRenderSizeHintSupported } from '../audio/sampleRatePolicy';
 import { usePlayer } from '../player/PlayerContext';
-import { useNotify, useQueue, useSettings, useTransport } from '../player/selectors';
+import { useNotify, useQueue, useTransport } from '../player/selectors';
 import { persistPlayerState } from '../player/persistence';
 import type { AudioOutputControls } from './EQPanel';
 import { AudioCapabilitiesContext } from './AudioCapabilitiesContext';
@@ -175,7 +175,6 @@ export const Player: React.FC = () => {
 
   const audioOutputInfo = useAudioOutputInfo();
   const outputDevices = useOutputDevices();
-  const externalPlayback = useSettings((s) => s.outputMode === 'sdl');
   const audioOutput = useMemo<AudioOutputControls>(() => ({
     deviceId: outputDevice.id,
     deviceLabel: outputDevice.label,
@@ -186,14 +185,13 @@ export const Player: React.FC = () => {
     onRevealDevices: () => { void outputDevices.reveal(); },
     onSelectOutputDevice,
     info: audioOutputInfo,
-    externalPlayback,
     renderSize: {
       mode: renderSizeMode,
       supported: isRenderSizeHintSupported(),
       onChange: setRenderSizeMode,
     },
   }), [
-    outputDevice, outputDevices, onSelectOutputDevice, audioOutputInfo, externalPlayback,
+    outputDevice, outputDevices, onSelectOutputDevice, audioOutputInfo,
     renderSizeMode, setRenderSizeMode,
   ]);
 

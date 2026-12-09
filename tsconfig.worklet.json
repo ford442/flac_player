@@ -9,5 +9,11 @@
     "outDir": "./node_modules/.cache/tsc/worklet",
     "tsBuildInfoFile": "./node_modules/.cache/tsc/worklet.tsbuildinfo"
   },
-  "include": ["src/audio/worklets/**/*"]
+  "include": [
+    "src/audio/worklets/**/*",
+    "src/audio/engine/engineMessages.ts",
+    "src/audio/engine/engineRing.ts",
+    "src/audio/engine/engineWasm.ts",
+    "src/audio/flacSeek.ts"
+  ]
 }

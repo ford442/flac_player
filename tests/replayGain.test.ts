@@ -176,7 +176,7 @@ describe('replayGain utils', () => {
         ...replayGainTagsToTrackFields(tags),
       };
       const contextManager = new AudioContextManager();
-      player = await createAudioBackend('web-audio', contextManager);
+      player = await createAudioBackend('engine', contextManager);
 
       applyReplayGainToPlayer({
         player,

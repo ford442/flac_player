@@ -54,7 +54,7 @@ export interface AudioOutputInfo {
   graphGeneration: number;
   /**
    * Who runs ReplayGain / limiter / volume / EQ for Web Audio backends:
-   * 'wasm' = dsp_chain.h in the `dsp-chain` worklet (same code as SDL),
+   * 'wasm' = dsp_chain.h in the `dsp-chain` worklet,
    * 'web-audio' = BiquadFilterNode / DynamicsCompressorNode fallback.
    */
   dspEngine: DspEngine;
@@ -77,7 +77,7 @@ export type DspEngine = 'wasm' | 'web-audio';
 
 /**
  * Who changes the source rate: 'graph' = a buffered source playing varispeed
- * into the chain (BufferSourceNode, the flac / sdl-engine worklets), whose
+ * into the chain (the engine worklet's mixer), whose
  * pitch the dsp-chain worklet can transpose back; 'element' = an `<audio>`
  * element that holds pitch itself (`preservesPitch`), so the chain leaves it.
  */
@@ -108,9 +108,8 @@ export type AudioGraphState = 'none' | 'running' | 'suspended' | 'interrupted' |
 /** Paused this long, the context is suspended (stops rendering EQ / analyser, releases the iOS session). */
 export const IDLE_SUSPEND_MS = 10_000;
 
-/** Chromium's "render, but play nowhere" sink for external playback integrations. */
-const SILENT_SINK = { type: 'none' } as const;
-type SinkTarget = string | typeof SILENT_SINK;
+/** A device id, or Chromium's `{ type: 'none' }` ("render, but play nowhere"). */
+type SinkTarget = string | { type: 'none' };
 
 /** Longest ensureForTrack waits for the DSP worklet before playing through the fallback. */
 const DSP_ATTACH_WAIT_MS = 1500;
@@ -138,11 +137,9 @@ export function isAudioContextSinkSupported(): boolean {
  * Web Audio backends connect disposable source/input nodes via {@link connectInput};
  * the speaker DSP -> Analyser -> destination chain is rebuilt when sample rate or
  * latency hint changes. Speaker DSP is the `dsp-chain` worklet (dsp_chain.h in
- * WASM, identical to SDL) once it loads, else the same stage order as Web Audio
+ * WASM) once it loads, else the same stage order as Web Audio
  * nodes: ReplayGain Gain -> EQ -> limiter (DynamicsCompressorNode, no look-ahead
  * or true-peak detection) -> master Gain.
- * External playback integrations can tap PCM into the analyser via
- * {@link connectVisualizerFeed} while {@link setExternalPlaybackActive} mutes Web Audio speakers.
  *
  * The context is created lazily at the device rate by {@link ensureForTrack} (or
  * {@link unlock}, inside a user gesture) and kept for the page's lifetime; latency,
@@ -163,15 +160,12 @@ export class AudioContextManager {
   private eqChain: EQChain | null = null;
   private limiter: LimiterNode | null = null;
   private analyser: AnalyserNode | null = null;
-  private speakerGain: GainNode | null = null;
   /** Unity fan-in for backend sources; routed to the DSP worklet or the fallback chain. */
   private inputGain: GainNode | null = null;
   private dspChain: DspChainNode | null = null;
   private dspAttach: Promise<void> = Promise.resolve();
   /** attachDspChain() is loading the module: pitch hold is not known to be missing yet. */
   private dspPending = false;
-  private visualizerFeedGain: GainNode | null = null;
-  private externalPlaybackActive = false;
   private replayGainLinear = 1;
   private limiterEnabled = false;
   private volume = 1;
@@ -311,6 +305,14 @@ export class AudioContextManager {
     return this.analyser;
   }
 
+  /**
+   * Channels the graph input carries: the dsp-chain width (the destination's channel
+   * count, 2..8). A source that renders its own channel layout (the engine) outputs this many.
+   */
+  getGraphWidth(): number {
+    return this.dspChannelCount(this.getContext());
+  }
+
   connectInput(node: AudioNode): void {
     this.getContext();
     node.connect(this.inputGain!);
@@ -319,12 +321,6 @@ export class AudioContextManager {
   /** Which engine runs speaker DSP for Web Audio backends right now. */
   getDspEngine(): DspEngine {
     return this.dspChain ? 'wasm' : 'web-audio';
-  }
-
-  /** Feed SDL PCM tap worklet into the analyser (parallel to masterGain path). */
-  connectVisualizerFeed(node: AudioNode): void {
-    this.getContext();
-    node.connect(this.visualizerFeedGain!);
   }
 
   getSinkId(): string {
@@ -340,8 +336,6 @@ export class AudioContextManager {
     this.sinkId = sinkId;
     const ctx = this.context as SinkAudioContext | null;
     if (!ctx || typeof ctx.setSinkId !== 'function') return true;
-    // External playback owns the speakers; apply the stored id when it hands them back.
-    if (this.externalPlaybackActive) return true;
     if (this.currentContextSinkId(ctx) === sinkId && !isSilentSink(ctx.sinkId)) return true;
     try {
       await ctx.setSinkId(sinkId);
@@ -415,29 +409,6 @@ export class AudioContextManager {
     if (isDspWasmDisabledByUrl()) return false;
     if (!this.context) return true;
     return this.dspPending && isDspWasmSupported(this.context);
-  }
-
-  /**
-   * Mute Web Audio speakers while an external playback integration owns output.
-   * Where supported the context also moves to a `{ type: 'none' }` sink so it
-   * renders for the analyser without holding a real output device open.
-   */
-  setExternalPlaybackActive(active: boolean): void {
-    if (active === this.externalPlaybackActive) return;
-    this.externalPlaybackActive = active;
-    if (this.speakerGain) {
-      this.speakerGain.gain.value = active ? 0 : 1;
-    }
-    const ctx = this.context as SinkAudioContext | null;
-    if (!ctx || typeof ctx.setSinkId !== 'function') return;
-    const target: SinkTarget = active ? SILENT_SINK : this.sinkId;
-    ctx.setSinkId(target).catch((err: unknown) => {
-      console.warn('[AudioContextManager] setSinkId failed', { target, err });
-    });
-  }
-
-  isExternalPlaybackActive(): boolean {
-    return this.externalPlaybackActive;
   }
 
   /**
@@ -627,8 +598,7 @@ export class AudioContextManager {
   private buildGraph(sampleRate: number | undefined): AudioContext {
     let sinkId: AudioContextOptionsWithSink['sinkId'];
     if (isAudioContextSinkSupported()) {
-      if (this.externalPlaybackActive) sinkId = SILENT_SINK;
-      else if (this.sinkId) sinkId = this.sinkId;
+      if (this.sinkId) sinkId = this.sinkId;
     }
     const options = buildAudioContextOptions({
       latencyHint: this.policy.latencyHint,
@@ -648,9 +618,6 @@ export class AudioContextManager {
     this.masterGain = this.context.createGain();
     this.analyser = this.context.createAnalyser();
     applyAnalyserPolicy(this.analyser);
-    this.speakerGain = this.context.createGain();
-    this.visualizerFeedGain = this.context.createGain();
-    this.visualizerFeedGain.gain.value = 1;
     this.inputGain = this.context.createGain();
 
     // Fallback order matches dsp_chain.h: ReplayGain -> EQ -> limiter -> volume.
@@ -659,13 +626,11 @@ export class AudioContextManager {
     this.eqChain.output.connect(this.limiter.input);
     this.limiter.output.connect(this.masterGain);
     this.masterGain.connect(this.analyser);
-    this.visualizerFeedGain.connect(this.analyser);
-    this.analyser.connect(this.speakerGain);
-    this.speakerGain.connect(this.context.destination);
+    this.analyser.connect(this.context.destination);
 
     this.applyStoredGraphState();
     this.applyDestinationChannels();
-    if (options.sinkId !== undefined && applied.sinkId === undefined && !this.externalPlaybackActive) {
+    if (options.sinkId !== undefined && applied.sinkId === undefined) {
       // Constructor relaxation dropped the sink (e.g. it was the rate that failed); retry live.
       void this.setSinkId(this.sinkId);
     }
@@ -799,9 +764,6 @@ export class AudioContextManager {
     if (this.replayGain) this.replayGain.gain.value = this.replayGainLinear;
     this.limiter?.setEnabled(this.limiterEnabled);
     if (this.eqChain) this.eqChain.setAllGains(this.eqGains);
-    if (this.speakerGain) {
-      this.speakerGain.gain.value = this.externalPlaybackActive ? 0 : 1;
-    }
   }
 
   private async recreateGraph(sampleRate: number | undefined): Promise<AudioContext> {
@@ -819,8 +781,6 @@ export class AudioContextManager {
     this.eqChain = null;
     this.limiter = null;
     this.analyser = null;
-    this.speakerGain = null;
-    this.visualizerFeedGain = null;
 
     const next = this.buildGraph(sampleRate);
     this.graphGeneration += 1;

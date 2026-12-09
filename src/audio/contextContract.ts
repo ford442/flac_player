@@ -24,7 +24,7 @@
  *     no depth/stencil, no preserved buffer, no performance-caveat refusal unless
  *     `?gl=strict`.
  *
- * SDL: no device of its own — the SDL backend renders into the shared AudioContext.
+ * Engine: no device of its own — the engine worklet renders into the shared AudioContext.
  */
 import { relaxContextOptions, type AudioContextOptionsWithSink } from './sampleRatePolicy';
 

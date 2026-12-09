@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_EQ_BANDS } from '../src/audio/EQChain';
 import { DSP_EQ_TYPE_CODES } from '../src/audio/worklets/dspChainMessages';
 
-// Golden checks for public/dsp-chain.wasm (src/sdl/dsp_chain.h via
+// Golden checks for public/dsp-chain.wasm (src/engine/dsp_chain.h via
 // src/dsp/dsp_wasm_entry.cpp), instantiated exactly like dspChainProcessor.js:
 // empty import object, _initialize(), fixed scratch view.
 
@@ -120,7 +120,7 @@ function fnv1a(samples: Float32Array): number {
   return h >>> 0;
 }
 
-// `npm run test:dsp-golden` prints these for the SDL build of dsp_chain.h.
+// `npm run test:dsp-golden` prints these for the native (host) build of dsp_chain.h.
 const NATIVE_GOLDEN_FNV1A = { limiterOff: 0x8da9a21d, limiterOn: 0xb4d8d9ea };
 // ...and these from tests/native/dsp_stretch_golden.cpp (pitch hold).
 const STRETCH_GOLDEN_FNV1A = { unityHold: 0x811867b3, held125: 0x815f2789 };
@@ -184,7 +184,7 @@ function runNativeGoldenVectors(limiter: boolean): Float32Array {
 }
 
 describe('dsp-chain.wasm (dsp_chain.h for the AudioWorklet)', () => {
-  it('is bit-identical to the SDL build on the native golden vectors', () => {
+  it('is bit-identical to the native build on the golden vectors', () => {
     expect(fnv1a(runNativeGoldenVectors(false)).toString(16)).toBe(NATIVE_GOLDEN_FNV1A.limiterOff.toString(16));
     expect(fnv1a(runNativeGoldenVectors(true)).toString(16)).toBe(NATIVE_GOLDEN_FNV1A.limiterOn.toString(16));
   });

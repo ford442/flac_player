@@ -4,12 +4,49 @@
 import { saveQueue as saveQueueToCatalog, type QueueState as SavedQueue } from '../storage/queueStorage';
 import { isResolvableTrack, trackSource } from '../types/track';
 import type { PlaylistTrack } from '../types/library';
+import { DEFAULT_OUTPUT_MODE, type AudioOutputMode } from '../types/audio';
 import type { PlayerStore, QueueState } from './playerStore';
 
 /** `{ trackId, time }` of the last saved playback position. */
 export const POSITION_STORAGE_KEY = 'flac_position';
 export const VOLUME_STORAGE_KEY = 'flac_volume';
 export const POSITION_SAVE_INTERVAL_MS = 5000;
+/** The user's output choice (`engine` / `native`). */
+export const OUTPUT_MODE_STORAGE_KEY = 'flac_player_output_mode';
+
+/**
+ * A saved output mode in today's terms. The three buffered engines of before #294
+ * (`web-audio`, `worklet`, `sdl`) and the old default `streaming` all became `engine`.
+ */
+export function normalizeOutputMode(value: unknown): AudioOutputMode | null {
+  switch (value) {
+    case 'engine':
+    case 'native':
+      return value;
+    case 'streaming':
+    case 'web-audio':
+    case 'worklet':
+    case 'sdl':
+      return 'engine';
+    default:
+      return null;
+  }
+}
+
+/** The saved output mode, migrated in place when it predates #294. */
+export function readStoredOutputMode(storage: Storage | null = safeLocalStorage()): AudioOutputMode {
+  try {
+    const raw = storage?.getItem(OUTPUT_MODE_STORAGE_KEY) ?? null;
+    const mode = normalizeOutputMode(raw);
+    if (raw !== null && mode !== raw && storage) {
+      if (mode) write(storage, OUTPUT_MODE_STORAGE_KEY, mode);
+      else storage.removeItem(OUTPUT_MODE_STORAGE_KEY);
+    }
+    return mode ?? DEFAULT_OUTPUT_MODE;
+  } catch {
+    return DEFAULT_OUTPUT_MODE;
+  }
+}
 
 export function readSavedPosition(trackId: string, storage: Storage | null = safeLocalStorage()): number | null {
   try {
@@ -87,6 +124,10 @@ export function persistPlayerState(
     }
     if (state.settings.volume !== prev.settings.volume) {
       write(storage, VOLUME_STORAGE_KEY, String(state.settings.volume));
+    }
+    // The user's choice only: a listening room plays natively without changing it.
+    if (state.settings.outputMode !== prev.settings.outputMode) {
+      write(storage, OUTPUT_MODE_STORAGE_KEY, state.settings.outputMode);
     }
   }));
 

@@ -3,7 +3,6 @@ import { FakeBackend, makeEngine, track } from './helpers/fakeEngine';
 import { trackFromUrl } from '../src/utils/remoteTracks';
 import { canTransition } from '../src/player/transport';
 import { localTrackId, localTrackUrl } from '../src/types/track';
-import type { ConfigurableAudioBackend } from '../src/types/audio';
 import type { PlaylistTrack } from '../src/types/library';
 
 // #258: the PlaybackEngine owns the backend, load tokens, the queue cursor and the clock.
@@ -38,7 +37,7 @@ describe('PlaybackEngine', () => {
     expect(deps.createBackend).toHaveBeenCalledTimes(1);
     expect(FakeBackend.created[0]!.destroy).not.toHaveBeenCalled();
 
-    engine.setOutputMode('worklet');
+    engine.setOutputMode('native');
     await flush();
     expect(deps.createBackend).toHaveBeenCalledTimes(2);
     expect(FakeBackend.created[0]!.destroy).toHaveBeenCalledTimes(1);
@@ -83,7 +82,7 @@ describe('PlaybackEngine', () => {
     const loadB = engine.load(track('b'));
     await flush();
     // Backend loads never overlap: B waits for A's call to settle.
-    expect(b.loadFromURL.mock.calls.map((c) => c[0])).toEqual(['https://storage.test/a.flac']);
+    expect(b.loads()).toEqual(['https://storage.test/a.flac']);
 
     b.releaseLoad('https://storage.test/a.flac');
     await flush();
@@ -111,7 +110,7 @@ describe('PlaybackEngine', () => {
     b.releaseLoad('https://storage.test/c.flac');
     expect(await loadB).toBe(false);
     expect(await loadC).toBe(true);
-    expect(b.loadFromURL.mock.calls.map((c) => c[0])).not.toContain('https://storage.test/b.flac');
+    expect(b.loads()).not.toContain('https://storage.test/b.flac');
   });
 
   it('stops the current track before the next one loads (one audible path)', async () => {
@@ -134,14 +133,15 @@ describe('PlaybackEngine', () => {
     advance(400); // no report for 400 ms: the clock extrapolates
     expect(engine.clock.now()).toBeCloseTo(30.4, 5);
 
-    b.seek.mockClear();
+    b.load.mockClear();
     b.play.mockClear();
     recreateGraph();
     await flush();
     await flush();
 
-    expect(b.seek).toHaveBeenCalledTimes(1);
-    expect(Math.abs(b.seek.mock.calls[0]![0] - 30.4)).toBeLessThan(0.1);
+    // The reload starts at the position itself (startAt), not with a seek after it.
+    expect(b.load).toHaveBeenCalledTimes(1);
+    expect(Math.abs(b.load.mock.calls[0]![1]!.startAt! - 30.4)).toBeLessThan(0.1);
     expect(b.play).toHaveBeenCalledTimes(1);
     expect(store.getState().transport.status).toBe('playing');
   });
@@ -157,7 +157,7 @@ describe('PlaybackEngine', () => {
     recreateGraph();
     await flush();
     await flush();
-    expect(b.seek).toHaveBeenLastCalledWith(12);
+    expect(b.load.mock.calls.at(-1)![1]).toMatchObject({ startAt: 12 });
     expect(b.play).not.toHaveBeenCalled();
     expect(store.getState().transport.status).toBe('ready');
   });
@@ -173,12 +173,12 @@ describe('PlaybackEngine', () => {
     // a's end arrives after the cursor moved to c: it must not skip ahead to d.
     b.end();
     await flush();
-    expect(b.loadFromURL.mock.calls.map((c) => c[0])).not.toContain('https://storage.test/d.flac');
+    expect(b.loads()).not.toContain('https://storage.test/d.flac');
     expect(store.getState().queue.currentIndex).toBe(2);
 
     b.releaseLoad('https://storage.test/c.flac');
     expect(await loadC).toBe(true);
-    engine.setOutputMode('worklet');
+    engine.setOutputMode('native');
     await flush();
     b.end();
     await flush();
@@ -204,7 +204,7 @@ describe('PlaybackEngine', () => {
     engine.setQueue([track('a'), track('b'), track('c'), track('d')], { currentIndex: 0, shuffle: true });
     await engine.load(track('a'), { index: 0 });
     const b = backend();
-    const preloadedUrl = b.preloadNext.mock.calls.at(-1)![0].url as string;
+    const preloadedUrl = b.preload.mock.calls.at(-1)![0].key as string;
     b.end({ alreadyPlayingNext: true });
     const current = store.getState().transport.currentTrack!;
     expect(current.url).toBe(preloadedUrl);
@@ -227,36 +227,38 @@ describe('PlaybackEngine', () => {
     engine.setQueue([track('a'), track('b')], { currentIndex: 1 });
     await engine.play();
     expect(store.getState().transport.currentTrack?.id).toBe('b');
-    expect(backend().seek).toHaveBeenCalledWith(42);
+    expect(backend().load.mock.calls.at(-1)![1]).toMatchObject({ startAt: 42 });
     expect(store.getState().transport.status).toBe('playing');
   });
 
-  it('switching engines resumes the loaded track where it was', async () => {
+  it('switching outputs resumes the loaded track where it was', async () => {
     const { engine, store, backend, flush } = setup();
     await flush();
     engine.setQueue([track('a')], { currentIndex: 0 });
     await engine.load(track('a'), { index: 0 });
     backend().report({ currentTime: 55, isPlaying: true });
-    engine.setOutputMode('web-audio');
+    engine.setOutputMode('native');
     await flush();
     await flush();
     const next = backend();
-    expect(next.mode).toBe('web-audio');
-    expect(next.seek).toHaveBeenCalledWith(55);
+    expect(next.mode).toBe('native');
+    expect(next.load.mock.calls.at(-1)![1]).toMatchObject({ startAt: 55 });
     expect(next.play).toHaveBeenCalled();
-    expect(store.getState().settings.outputMode).toBe('web-audio');
+    expect(store.getState().settings.outputMode).toBe('native');
   });
 
-  it('local files switch streaming to a buffered engine, then queue and play', async () => {
+  it('local files switch native streaming to the engine, then queue and play', async () => {
     const { engine, store, backend, flush } = setup();
+    await flush();
+    engine.setOutputMode('native');
     await flush();
     const file = new File([new Uint8Array(4)], 'x.flac');
     await engine.addLocalFiles([file]);
     await flush();
     await flush();
-    expect(store.getState().settings.outputMode).toBe('worklet');
+    expect(store.getState().settings.outputMode).toBe('engine');
     expect(store.getState().queue.tracks.map((t) => t.id)).toEqual(['local-x.flac']);
-    expect(backend().loadFromArrayBuffer).toHaveBeenCalled();
+    expect(backend().load).toHaveBeenCalledWith({ blob: file, name: 'x.flac' }, expect.objectContaining({ key: 'blob:x' }));
     expect(store.getState().transport.status).toBe('playing');
   });
 
@@ -264,37 +266,42 @@ describe('PlaybackEngine', () => {
     const folderTrack = (path: string) => track(localTrackId('fab12', path), {
       source: 'local', url: localTrackUrl('fab12', path), local: { folderId: 'fab12', path, size: 4, mtime: 1 },
     });
-    /** A backend that, like the real four, takes Blobs. */
-    const blobBackend = async (mode: string) => Object.assign(new FakeBackend(mode), {
-      loadFromBlob: vi.fn(async function (this: FakeBackend) {
-        this.state = { isPlaying: false, currentTime: 0, duration: 100, isLoading: false };
-      }),
-    }) as unknown as ConfigurableAudioBackend;
-
-    it('play through loadFromBlob on the current (streaming) backend; nothing is fetched', async () => {
+    it('play as a blob source on the engine; nothing is fetched', async () => {
       const file = new File([new Uint8Array([0x66, 0x4c, 0x61, 0x43])], '01.flac');
       const resolveLocalFile = vi.fn(async () => file);
-      const fetchTrackBytes = vi.fn(async () => new ArrayBuffer(8));
-      const { engine, store, backend, flush } = setup({ createBackend: vi.fn(blobBackend), resolveLocalFile, fetchTrackBytes });
+      const { engine, store, backend, flush } = setup({ resolveLocalFile });
       await flush();
       const t = folderTrack('Album/01.flac');
       expect(await engine.load(t)).toBe(true);
 
-      const b = backend() as FakeBackend & { loadFromBlob: ReturnType<typeof vi.fn> };
+      const b = backend();
       expect(resolveLocalFile).toHaveBeenCalledWith(expect.objectContaining({ id: t.id }));
-      expect(b.loadFromBlob).toHaveBeenCalledWith(file, { key: t.url, name: '01.flac', expectedDuration: 100, signal: expect.any(AbortSignal) });
-      expect(b.loadFromURL).not.toHaveBeenCalled();
-      expect(b.loadFromArrayBuffer).not.toHaveBeenCalled();
-      expect(fetchTrackBytes).not.toHaveBeenCalled();
-      expect(store.getState().settings.outputMode).toBe('streaming');
+      expect(b.load).toHaveBeenCalledTimes(1);
+      expect(b.load).toHaveBeenCalledWith(
+        { blob: file, name: '01.flac' },
+        { key: t.url, expectedDuration: 100, startAt: 0, signal: expect.any(AbortSignal) },
+      );
+      expect(store.getState().settings.outputMode).toBe('engine');
       expect(store.getState().transport.status).toBe('playing');
+    });
+
+    it('native streaming refuses a local track with a toast instead of fetching it', async () => {
+      const resolveLocalFile = vi.fn(async () => new File([new Uint8Array(4)], 'a.flac'));
+      const { engine, store, backend, flush } = setup({ resolveLocalFile });
+      await flush();
+      engine.setOutputMode('native');
+      await flush();
+      expect(await engine.load(folderTrack('a.flac'))).toBe(false);
+      expect(backend().load).not.toHaveBeenCalled();
+      expect(resolveLocalFile).not.toHaveBeenCalled();
+      expect(store.getState().errors.toasts.at(-1)?.message).toMatch(/Engine output/);
     });
 
     it('a folder that lost access is an error toast with the recover hint, not a throw', async () => {
       const resolveLocalFile = vi.fn(async () => {
         throw new Error('Access to the folder "Music" needs to be granted again: use Reconnect under Local Folders.');
       });
-      const { engine, store, flush } = setup({ createBackend: vi.fn(blobBackend), resolveLocalFile });
+      const { engine, store, flush } = setup({ resolveLocalFile });
       await flush();
       expect(await engine.load(folderTrack('a.flac'))).toBe(false);
       expect(store.getState().transport.status).toBe('error');
@@ -308,7 +315,7 @@ describe('PlaybackEngine', () => {
         files.set(t.id, f);
         return f;
       });
-      const { engine, backend, flush } = setup({ createBackend: vi.fn(blobBackend), resolveLocalFile });
+      const { engine, backend, flush } = setup({ resolveLocalFile });
       await flush();
       engine.setAudioSettings({ gapless: { mode: 'gapless', crossfadeMs: 0 } });
       const a = folderTrack('a.flac');
@@ -316,24 +323,24 @@ describe('PlaybackEngine', () => {
       engine.setQueue([a, b2], { currentIndex: 0 });
       await engine.load(a, { index: 0 });
       await flush();
-      const preload = backend().preloadNext.mock.calls.at(-1)?.[0];
-      expect(preload).toMatchObject({ url: b2.url, blob: files.get(b2.id) });
+      const preload = backend().preload.mock.calls.at(-1)?.[0];
+      expect(preload).toMatchObject({ key: b2.url, source: { blob: files.get(b2.id), name: files.get(b2.id)!.name } });
     });
 
-    it('dropped files stay on a streaming backend that takes Blobs', async () => {
-      const { engine, store, backend, flush } = setup({ createBackend: vi.fn(blobBackend) });
+    it('dropped files stay on the engine', async () => {
+      const { engine, store, backend, flush } = setup();
       await flush();
       await engine.addLocalFiles([new File([new Uint8Array(4)], 'x.flac')]);
       await flush();
-      expect(store.getState().settings.outputMode).toBe('streaming');
-      expect((backend() as unknown as { loadFromBlob: ReturnType<typeof vi.fn> }).loadFromBlob).toHaveBeenCalled();
+      expect(store.getState().settings.outputMode).toBe('engine');
+      expect(backend().loads()).toEqual(['x.flac']);
     });
   });
 
   it('reports a failed load as an error toast and the error state', async () => {
     const { engine, store, backend, flush } = setup();
     await flush();
-    backend().loadFromURL.mockRejectedValueOnce(new Error('decode failed'));
+    backend().load.mockRejectedValueOnce(new Error('decode failed'));
     expect(await engine.load(track('a'))).toBe(false);
     const { transport, errors } = store.getState();
     expect(transport.status).toBe('error');
@@ -434,15 +441,16 @@ describe('PlaybackEngine load cancellation', () => {
   }
 
   const signalOfCall = (b: FakeBackend, call: number): AbortSignal =>
-    (b.loadFromURL.mock.calls[call]![1] as { signal: AbortSignal }).signal;
+    b.load.mock.calls[call]![1]!.signal!;
 
   it('hands the backend a signal, the catalog size and the duration', async () => {
     const { engine, backend, flush } = setup();
     await flush();
     await engine.load(track('a', { size: 4_000_000 }));
-    expect(backend().loadFromURL).toHaveBeenCalledWith('https://storage.test/a.flac', {
+    expect(backend().load).toHaveBeenCalledWith({ url: 'https://storage.test/a.flac', size: 4_000_000 }, {
+      key: 'https://storage.test/a.flac',
       expectedDuration: 100,
-      size: 4_000_000,
+      startAt: 0,
       signal: expect.any(AbortSignal),
     });
   });
@@ -462,7 +470,7 @@ describe('PlaybackEngine load cancellation', () => {
     await flush();
     // A's backend call was cancelled, B's began at once: nobody released A.
     expect(signalOfCall(b, 0).aborted).toBe(true);
-    expect(b.loadFromURL.mock.calls.map((c) => c[0])).toEqual(['https://storage.test/a.flac', 'https://storage.test/b.flac']);
+    expect(b.loads()).toEqual(['https://storage.test/a.flac', 'https://storage.test/b.flac']);
     expect(signalOfCall(b, 1).aborted).toBe(false);
 
     b.releaseLoad('https://storage.test/b.flac');
@@ -517,7 +525,7 @@ describe('PlaybackEngine load cancellation', () => {
     void engine.load(track('b'));
     await flush();
     expect(await loadA).toBe(false);
-    expect(b.loadFromURL.mock.calls.map((c) => c[0])).not.toContain('https://storage.test/a.flac?mirror');
+    expect(b.loads()).not.toContain('https://storage.test/a.flac?mirror');
   });
 });
 
@@ -602,20 +610,32 @@ describe('PlaybackEngine ReplayGain never blocks a load', () => {
   });
 });
 
-describe('PlaybackEngine size lookups', () => {
+describe('PlaybackEngine sources', () => {
   let detach: (() => void) | null = null;
   afterEach(() => { detach?.(); detach = null; });
 
-  it('skips the size request in buffered modes when the catalog row has a size', async () => {
-    const probeContentLength = vi.fn(async () => 1000);
-    const env = makeEngine({ probeContentLength });
+  it('passes the catalog size with the URL in either output and makes no size request', async () => {
+    const env = makeEngine();
     detach = env.detach;
     await env.flush();
-    env.engine.setOutputMode('worklet');
-    await env.flush();
     await env.engine.load(track('a', { size: 2_000_000 }));
-    expect(probeContentLength).not.toHaveBeenCalled();
+    expect(env.backend().load.mock.calls.at(-1)![0]).toEqual({ url: 'https://storage.test/a.flac', size: 2_000_000 });
+    env.engine.setOutputMode('native');
+    await env.flush();
     await env.engine.load(track('b'));
-    expect(probeContentLength).toHaveBeenCalledTimes(1);
+    expect(env.backend().load.mock.calls.at(-1)![0]).toEqual({ url: 'https://storage.test/b.flac', size: undefined });
+  });
+
+  it('preloads the successor by its mirror URL, keyed by its catalog URL', async () => {
+    const env = makeEngine({ candidateUrls: (url) => [`${url}?mirror`, url] });
+    detach = env.detach;
+    await env.flush();
+    env.engine.setAudioSettings({ gapless: { mode: 'gapless', crossfadeMs: 0 } });
+    env.engine.setQueue([track('a'), track('b', { size: 7 })], { currentIndex: 0 });
+    await env.engine.load(track('a'), { index: 0 });
+    expect(env.backend().preload).toHaveBeenLastCalledWith(
+      { source: { url: 'https://storage.test/b.flac?mirror', size: 7 }, key: 'https://storage.test/b.flac', duration: 100 },
+      { signal: expect.any(AbortSignal) },
+    );
   });
 });

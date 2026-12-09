@@ -16,7 +16,7 @@ const SOAK_S = Number(process.env.ROOMS_E2E_SOAK_S || 30);
 test.skip(!process.env.ROOMS_E2E, 'Set ROOMS_E2E=1 with a rooms-capable API to run');
 test.use({ launchOptions: { args: ['--autoplay-policy=no-user-gesture-required'] } });
 
-/** Remember every media element that plays (StreamingAudioPlayer keeps them off-DOM). */
+/** Remember every media element that plays (NativeStreamingBackend keeps them off-DOM). */
 function trackMediaElements() {
   const w = window as unknown as { __roomEls: Set<HTMLMediaElement> };
   w.__roomEls = new Set();
@@ -53,7 +53,7 @@ test('@slow host and guest stay in sync; pause propagates; room ends', async ({ 
   const songs = await (await fetch(`${API}/api/songs`)).json() as { id: string; duration?: number; url?: string }[];
   const longest = [...songs].sort((a, b) => (b.duration ?? 0) - (a.duration ?? 0))[0];
   test.skip(!longest || (longest.duration ?? 0) < SOAK_S + 30, 'API needs a track longer than the soak');
-  const track = { ...longest, url: longest.url || `${API}/api/music/${longest.id}` };
+  const track = { ...longest, source: 'library', url: longest.url || `${API}/api/music/${longest.id}` };
 
   const hostContext = await browser.newContext();
   const guestContext = await browser.newContext();
@@ -70,8 +70,12 @@ test('@slow host and guest stay in sync; pause propagates; room ends', async ({ 
   host.on('dialog', (dialog) => dialog.accept());
 
   await host.goto('/');
-  await host.getByText('🎧 Listen together').click();
-  await host.waitForURL(/[?&]room=/);
+  // The seeded queue reaches the player from IndexedDB (the catalog migrates the
+  // localStorage key) after the first paint; until then the button asks for tracks.
+  await expect(async () => {
+    await host.getByText('🎧 Listen together').click();
+    await host.waitForURL(/[?&]room=/, { timeout: 1000 });
+  }).toPass({ timeout: 20_000 });
   await expect(host.getByTestId('listening-room-status')).toContainText('Hosting');
 
   await host.keyboard.press(' ');

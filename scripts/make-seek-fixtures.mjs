@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Regenerate the index-coded FLAC fixtures used by the seek / gapless tests.
-// Stereo 16-bit 44.1 kHz (one 48 kHz file); every frame encodes its absolute sample index n:
+// Stereo 16-bit 44.1 kHz (one 48 kHz and one 96 kHz file); every frame encodes its absolute sample index n:
 //   ch0 = (n mod 4096) × 16 − 32768     ch1 = (floor(n / 4096) mod 1024) × 64 − 32768
 // so any decoded frame reveals its exact position (see tests/helpers/indexCodedPcm.ts).
 //
@@ -38,11 +38,14 @@ encode('seek-index-40s.flac', 0, 40);
 // Gapless pair: B continues A's index, so a gap-free handoff reads n, n+1, …
 encode('gapless-a.flac', 0, 3);
 encode('gapless-b.flac', 3 * RATE, 3);
-// Rate change: must not splice (the backend reloads via ensureForTrack).
+// Rate change: a → gapless-48k is still sample-exact (the engine converts each deck to the
+// context rate before its ring, tests/browser/engine.test.ts).
 encode('gapless-48k.flac', 0, 1, 48000);
+// High rate: bit-exact in a 96 kHz context, sinc-converted in a 48 kHz one.
+encode('index-96k.flac', 0, 2, 96000);
 
 // 5.1 at 48 kHz, 4 s: channel c holds the constant (c + 1) / 8 (int16 (c + 1) × 4096),
-// so a channel that moved shows up as the wrong level (tests/browser/sdlEngine.test.ts).
+// so a channel that moved shows up as the wrong level (tests/browser/engine.test.ts).
 function encodeChannelLevels(name, channels, seconds, rate) {
   const dir = mkdtempSync(join(tmpdir(), 'seekfx-'));
   const raw = join(dir, 'in.raw');
@@ -59,4 +62,4 @@ function encodeChannelLevels(name, channels, seconds, rate) {
   rmSync(dir, { recursive: true, force: true });
 }
 encodeChannelLevels('channel-levels-6ch.flac', 6, 4, 48000);
-console.log('Wrote seek-index-40s.flac, gapless-a.flac, gapless-b.flac, gapless-48k.flac, channel-levels-6ch.flac');
+console.log('Wrote seek-index-40s.flac, gapless-a.flac, gapless-b.flac, gapless-48k.flac, index-96k.flac, channel-levels-6ch.flac');
