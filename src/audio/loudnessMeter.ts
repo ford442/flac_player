@@ -7,7 +7,7 @@ import { loadDspAnalysisInstance, type DspAnalysisExports } from './dspAnalysisI
  *
  * The dsp-chain worklet only copies its output into the analysis ring
  * (analysisRing.ts); this reader follows the ring with a cursor on the main
- * thread and feeds every frame to `loudness_push` (src/sdl/dsp_loudness.h,
+ * thread and feeds every frame to `loudness_push` (src/engine/dsp_loudness.h,
  * BS.1770-4 K-weighting) on the shared analysis instance of
  * public/dsp-chain.wasm. Nothing here can stall playback: a missing module or
  * ring just leaves the reading null, and frames lost to a throttled tab (the

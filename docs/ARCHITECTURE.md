@@ -1,10 +1,10 @@
 # FLAC Player Architecture
 
-Last updated: October 2026
+Last updated: December 2026
 
 ## System overview
 
-The app is a React/TypeScript single-page player with a **four-backend audio engine**, a **fail-closed WebGPU visualizer**, optional **projectM Milkdrop host**, and a **FastAPI library backend** (production default: `storage.noahcohn.com`).
+The app is a React/TypeScript single-page player with **two audio outputs behind one contract** (a buffered engine and native streaming), a **fail-closed WebGPU visualizer**, optional **projectM Milkdrop host**, and a **FastAPI library backend** (production default: `storage.noahcohn.com`).
 
 ```mermaid
 flowchart TB
@@ -18,11 +18,9 @@ flowchart TB
     ProjectM["ProjectMHost (optional WASM)"]
   end
 
-  subgraph Audio["Audio engine (pick one)"]
-    Streaming["StreamingAudioPlayer<br/>default — HTMLAudio + range requests"]
-    WebAudio["WebAudioPlayer<br/>buffered Web Audio API"]
-    Worklet["WorkletAudioPlayer<br/>worklet + libflac decode"]
-    WasmEngine["WASM engine<br/>C++ WASM + AudioWorklet"]
+  subgraph Audio["Audio output (pick one)"]
+    EngineOut["Engine (default)<br/>worker → deck rings → two-deck WASM mixer worklet"]
+    Native["Native streaming<br/>&lt;audio&gt; + range requests (listening rooms)"]
   end
 
   subgraph Load["Loading & library"]
@@ -55,17 +53,14 @@ flowchart TB
   Engine --> TrackCache
   SongApi --> LibCache
 
-  Streaming --> ACM
-  WebAudio --> ACM
-  Worklet --> ACM
-  WasmEngine --> ACM
+  EngineOut --> ACM
+  Native --> ACM
   ACM --> EQ --> Analyser
   Analyser --> Probe
   Probe -->|adapter + device + canvas context ready| WebGPU
   Probe -->|failure without GL opt-in; audio unaffected| Fatal
   Analyser -->|visualizer=webgl2 or Settings| WebGL2
-  Worklet -->|PCM tap| ProjectM
-  WasmEngine -->|shared AudioWorklet graph| ACM
+  EQ -->|analysis ring| ProjectM
 ```
 
 ## Audio data flow
@@ -81,56 +76,58 @@ GET https://storage.noahcohn.com/api/songs  (or REACT_APP_API_URL), synced into 
     ↓
 Each song.url is an absolute https:// URL to the audio file
     ↓
-createAudioBackend(outputMode) → one of four players
+createAudioBackend(outputMode) → engine (default) | native, built once per mode
     ↓
-AudioContextManager (shared context, EQ chain, analyser, volume)
+backend.load({ url, size } | { blob, name }, { signal, key, expectedDuration, startAt })
+    ↓
+AudioContextManager (shared context) → dsp-chain (ReplayGain, pitch hold, EQ, limiter, volume) → analyser
     ↓
 AnalyserNode → VisualizerShell → required WebGPU session or fatal panel / projectM
     ↓
 Destination → speakers
 ```
 
-### Buffered decode path (Web Audio, Worklet, SDL)
+### Engine (default)
 
 ```
-fetch(url) → ArrayBuffer
+EngineBackend (main thread: control only)
+  FLAC: probeMedia → ONE ranged head read (size, range support, STREAMINFO + SEEKTABLE, tags)
+    ↓ { url | blob, startFrame, epoch, deck }
+engine worker (workers/engineWorker.ts)
+  one streaming GET from the start frame (teed into the offline cache) or Blob slices
+  → WASM FLAC decode → sinc converter to the context rate (dsp_sinc.h; bypassed when rates match)
+  other formats: fetch → decodeAudioData on the main thread → PCM to the worker → same path
+    ↓ deck ring: SharedArrayBuffer + Atomics backpressure, or transferred chunks over a MessagePort
+engine processor (worklets/engineProcessor.ts)
+  two-deck mixer (engine_mixer.h, WASM): sample-exact gapless, equal-power crossfade,
+  channel map, windowed-sinc varispeed (1× bit-exact)
     ↓
-audio/flacDecoder.ts / audio/audioDecoder.ts / workers/flacDecoderWorker.ts
-    ↓
-AudioBuffer (or streaming chunks into worklet ring buffer)
-    ↓
-Backend-specific playback nodes
+AudioContextManager → dsp-chain → analyser → destination
 ```
 
-### Streaming path (default)
+A blocked main thread cannot starve playback: the worker keeps each ring up to 16 s ahead. A seek is a new
+ring epoch numbered by the main thread; stale position / ended messages are dropped.
+
+### Native streaming
 
 ```
-FLAC (any size)                                        other formats / listening rooms
-loadFromURL(url, { size, signal })                     loadFromURL(url, { size, signal })
-    ↓                                                      ↓
-probeMedia: ONE ranged head read (size, format,        HTMLAudioElement.src = url
-  duration, STREAMINFO, tags)                              ↓
-    ↓                                                  Browser HTTP range requests
-one streaming GET → StreamingDecoder → worklet ring    MediaElementAudioSourceNode → GainNode
-  (teed into the offline cache; seek = Range: N-)          ↓
-    ↓                                                  Optional 3s crossfade via second <audio>
-AudioContextManager (shared graph)
+HTMLAudioElement.src = url → browser range requests → MediaElementAudioSourceNode → AudioContextManager
+gapless / crossfade: a second element
 ```
 
-No full-file download before playback starts. Requires CORS and `206` answers to `Range`; the host should also
+Neither output downloads the whole file before playback starts. Seeking needs CORS and `206` answers to `Range`; the host should also
 send `Access-Control-Expose-Headers: Content-Range, Accept-Ranges` (see [AUDIO_BACKENDS.md](./AUDIO_BACKENDS.md#one-probe-per-file)).
 Loads take an `AbortSignal`: choosing another track hangs up the old download.
 
-## Four audio backends
+## Two audio outputs
 
 | Mode | Module | Load model | Best for |
 |------|--------|------------|----------|
-| `streaming` (default) | `audio/backends/StreamingAudioPlayer.ts` | FLAC: streaming GET → hi-fi decoder → worklet ring · other: URL → `<audio>` | Large library, instant start, crossfade (native path) |
-| `web-audio` | `audio/backends/WebAudioPlayer.ts` | Full fetch + decode | Simple buffered playback, debugging |
-| `worklet` | `audio/backends/worklet/WorkletAudioPlayer.ts` | Fetch/decode → worklet ring | Low latency, projectM PCM tap, EQ |
-| `sdl` | `audio/backends/Sdl3AudioPlayer.ts` | Range + play ring (large) or full fetch (small) | Experimental WASM output; 512 MiB heap cap |
+| `engine` (default) | `audio/engine/EngineBackend.ts` | Worker: streaming GET / Blob reads → FLAC decode → sinc → deck ring → mixer worklet | Gapless, crossfade, varispeed, local files, any rate / channel count |
+| `native` | `audio/backends/NativeStreamingBackend.ts` | URL → `<audio>` (range requests) | Listening rooms; browsers without AudioWorklet or module workers |
 
-Backend factory: `src/audio/createAudioBackend.ts` (dynamic `import()` — WASM chunks load lazily).
+Backend factory: `src/audio/createAudioBackend.ts` (dynamic `import()` — each output loads lazily). Saved
+pre-#294 modes (`streaming`, `web-audio`, `worklet`, `sdl`) migrate to `engine`.
 
 Shared lifecycle guards (destroyed checks, volume/ReplayGain, state callbacks) live in `src/audio/backends/BaseAudioBackend.ts`. Playback lifecycle, load tokens, queue advance and the clock are owned by `src/player/PlaybackEngine.ts` (plain TS), which writes a zustand store (`src/player/playerStore.ts`). Views read it through selectors (`src/player/selectors.ts`); only the scrubber, time readouts and the Media Session bridge subscribe to the 4 Hz clock. `Player.tsx` wires settings, rooms and persistence and lays out the views.
 
@@ -193,9 +190,9 @@ Waveform scrubber peaks and RMS meters are a **gpu-chores** job (`prefer: 'auto'
 ### PCM to projectM
 
 ```
-AudioWorkletPlayer.setPCMCallback()
+dsp-chain worklet → analysis ring (post-DSP PCM, either output)
     ↓
-createProjectMPCMFeed() in projectMBridge.ts
+createProjectMPCMFeed() in projectMBridge.ts (an analysis-ring reader)
     ↓
 In-app ProjectMHost OR postMessage / BroadcastChannel('projectm-audio')
 ```
@@ -205,15 +202,19 @@ In-app ProjectMHost OR postMessage / BroadcastChannel('projectm-audio')
 ### AudioContextManager (`src/audio/AudioContextManager.ts`)
 
 - Single shared `AudioContext`
-- Speaker DSP (ReplayGain + pre-amp → pitch hold → 5-band EQ → true-peak limiter → volume) in the `dsp-chain` AudioWorklet: `src/sdl/dsp_chain.h` (+ `dsp_limiter.h`) compiled to `public/dsp-chain.wasm`; a `GainNode` / `EQChain.ts` / `LimiterNode.ts` are the fallback (see `docs/AUDIO_BACKENDS.md` → Speaker-path DSP)
+- Speaker DSP (ReplayGain + pre-amp → pitch hold → 5-band EQ → true-peak limiter → volume) in the `dsp-chain` AudioWorklet: `src/engine/dsp_chain.h` (+ `dsp_limiter.h`, `dsp_stretch.h`) compiled to `public/dsp-chain.wasm`; a `GainNode` / `EQChain.ts` / `LimiterNode.ts` are the fallback (see `docs/AUDIO_BACKENDS.md` → Speaker-path DSP)
 - Analyser policy (`fftSize`, smoothing, dB range) set explicitly from `analyserPolicy.ts`
 - Application-lifetime device: backends connect/disconnect sources and never `suspend()` it
 - `connectInput()` / `connectVisualizerFeed()` routing
-- The WASM engine's `sdl-engine` AudioWorklet feeds PCM into this shared graph; it does not open a separate audio device
+- The engine's `engine-processor` AudioWorklet feeds PCM into this shared graph; it does not open a separate audio device
 
-### WASM playback engine (`src/audio/backends/Sdl3AudioPlayer.ts`)
+### Engine mixer and converter (`src/engine/engine_mixer.h`, `src/engine/dsp_sinc.h`)
 
-The C++ engine owns buffered PCM and the streaming play ring (`src/sdl/play_ring.h`). The `sdl-engine` AudioWorklet reads that shared memory and connects to `AudioContextManager`; there is no SDL audio device, second context, or ScriptProcessor.
+Header-only C++ in the same `public/dsp-chain.wasm` as the speaker chain (one module, one compile of
+`dsp_chain.h`, one instance per role). The mixer works in source time (gapless joins, equal-power
+crossfade, channel map), then plays varispeed through the windowed sinc. The worker's converters are
+instances of the same module. Memory is fixed at 6 MiB; there is no SDL audio device, second context, or
+ScriptProcessor.
 
 ### Analysis ring (`src/audio/analysisRing.ts`)
 
@@ -263,10 +264,10 @@ Key endpoints: `GET /api/songs`, `POST /api/songs/{id}/play`, `POST /api/share`,
 
 | Artifact | Build command | Committed in `public/` |
 |----------|---------------|------------------------|
-| WASM engine (legacy mode `sdl`) | `npm run build:wasm` / `npm run build:wasm:sdl3` or `bash src/sdl/build.sh` (`--debug` via `scripts/build-wasm.sh --debug --sdl3`) | `sdl-audio.js`, `sdl-audio.wasm` |
+| DSP chain + engine mixer + converters + FFT + loudness | `npm run build:wasm` (= `build:wasm:dsp`, `scripts/build-dsp-wasm.sh`) | `dsp-chain.js`, `dsp-chain.wasm`, `dsp-source.sha256` |
 | projectM | `npm run build:projectm` | `projectm/projectm-host.*` (optional; WebGL2 host, no SDL; presets fetched at runtime via `projectm/presets.json`) |
 
-CI runs `npm run verify:wasm` against `public/wasm-source.sha256`. Production webpack uses `--env skipWasm=true` and copies prebuilt binaries.
+CI runs `npm run verify:wasm` against `public/dsp-source.sha256` and `public/projectm/projectm-source.sha256`. Production webpack uses `--env skipWasm=true` and copies prebuilt binaries.
 
 ### Bundle budget
 
@@ -290,7 +291,7 @@ output and build info go to `node_modules/.cache/tsc`.
 
 ## Cross-origin isolation
 
-Required for SharedArrayBuffer and the `sdl` WASM engine (disabled in the picker without it). The regular worklet ring falls back to `postMessage`, and analysis-ring consumers fall back to the `AnalyserNode`. Streaming and projectM work without cross-origin isolation. Every deploy target's headers are in `docs/DEPLOYMENT.md`:
+Required for SharedArrayBuffer. Without it the engine still plays: its deck rings travel as transferred chunks over a worker ↔ processor `MessagePort`, and analysis-ring consumers fall back to the `AnalyserNode`. Native streaming and projectM work without cross-origin isolation. Every deploy target's headers are in `docs/DEPLOYMENT.md`:
 
 ```
 Cross-Origin-Opener-Policy: same-origin
@@ -320,7 +321,7 @@ Host Player                    rooms.py (WS)                  Guest Player(s)
                        ◄─ TIME_SYNC (server clock) ──────────►   nudge rate · seek
 ```
 
-`useListeningRoomBridge({ engine, store })` is called from `Player.tsx`. Rooms force the streaming backend's native `<audio>` path; measured drift between two tabs is tens of ms. Protocol, server, and production port: [LISTENING_ROOMS.md](./LISTENING_ROOMS.md).
+`useListeningRoomBridge({ engine, store })` is called from `Player.tsx`. Rooms play through the Native streaming output (`<audio>`); measured drift between two tabs is tens of ms. Protocol, server, and production port: [LISTENING_ROOMS.md](./LISTENING_ROOMS.md).
 
 ## Related docs
 

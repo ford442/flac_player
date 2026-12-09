@@ -6,14 +6,14 @@
 # installed a window keydown handler that preventDefault-ed Tab / Ctrl+key
 # app-wide (#259 G4), so do not add USE_SDL back. Presets are not bundled;
 # ProjectMEngine fetches them at runtime (public/projectm/presets.json).
-# Keep it separate from sdl-audio.wasm. -O2 is the Emscripten default for large CMake/static-lib links:
+# Keep it separate from dsp-chain.wasm. -O2 is the Emscripten default for large CMake/static-lib links:
 # faster compiles, less brittle inlining across libprojectM, and the host is
-# not on the audio callback. SDL audio uses -O3 because the pthread callback
-# + ring copy is the hot path. Do not copy SDL's -O3 (or a future pinned-emsdk
+# not on the audio callback. dsp-chain uses -O3 because the engine mixer and the
+# speaker chain run in the render callback. Do not copy its -O3 (or a future pinned-emsdk
 # -flto) here without a dedicated projectM size/perf measurement.
 #
 # No -pthread: the host renders on the main thread and is fed PCM by JS
-# (pm_add_pcm); it is not on the SDL audio callback. Add it only with a
+# (pm_add_pcm, from the analysis ring); it is not on the audio callback. Add it only with a
 # measured audio-tap benefit.
 #
 # Heap: MAXIMUM_MEMORY caps growth (profile `projectm`). Without it

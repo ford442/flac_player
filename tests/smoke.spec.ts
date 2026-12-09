@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { mockLibraryApi, mockAudioFixtures, stubWasmBackendImports, MOCK_TRACKS } from './helpers/playwrightApi';
+import { mockLibraryApi, mockAudioFixtures, MOCK_TRACKS } from './helpers/playwrightApi';
 
 async function openAdvancedLibrary(page: import('@playwright/test').Page) {
   await page.getByRole('button', { name: 'Open Advanced Library' }).click();
@@ -61,8 +61,7 @@ test.describe('FLAC Player Smoke Tests', () => {
     await expect(page.getByText('Nocturnal ambient synthwave with rain on glass.')).toBeVisible();
   });
 
-  test('backend switches reuse one context and one shared output graph', async ({ page }) => {
-    await stubWasmBackendImports(page);
+  test('output switches reuse one context and one shared output graph', async ({ page }) => {
     await page.addInitScript(() => {
       const OriginalAudioContext = window.AudioContext;
       const destinations = new WeakSet<AudioNode>();
@@ -110,10 +109,10 @@ test.describe('FLAC Player Smoke Tests', () => {
     await expect(page.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 15_000 });
 
     await page.getByRole('button', { name: '⚙️ Settings' }).click();
-    const backendSelect = page.locator('select').filter({ has: page.locator('option[value="worklet"]') }).first();
-    await backendSelect.selectOption('worklet');
-    await backendSelect.selectOption('web-audio');
-    await backendSelect.selectOption('streaming');
+    const backendSelect = page.locator('select').filter({ has: page.locator('option[value="engine"]') }).first();
+    await backendSelect.selectOption('native');
+    await backendSelect.selectOption('engine');
+    await backendSelect.selectOption('native');
 
     await expect.poll(() => page.evaluate(() => {
       const testState = (window as unknown as {

@@ -130,7 +130,7 @@ fn sampleSyntheticWaveform(uv: vec2<f32>, audio: f32) -> f32 {
 }
 
 fn sampleWaveform(uv: vec2<f32>, audio: f32) -> f32 {
-  // If audio is very low (SDL dummy analyser), use synthetic fallback
+  // If audio is very low (silent analyser), use synthetic fallback
   // that still animates so the screen doesn't flatline
   if (audio < 0.005) {
     let fallback = sampleSyntheticWaveform(uv, 0.15 + sin(uniforms.time * 0.8) * 0.08);

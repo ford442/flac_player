@@ -1,8 +1,26 @@
 import type { PlaybackPathInfo } from '../utils/playbackPath';
-import type { GaplessSettings, PreloadNextOptions, TrackTransitionEvent } from './gapless';
+import type { GaplessSettings, TrackTransitionEvent } from './gapless';
 
-/** Selectable playback engine (`createAudioBackend`). */
-export type AudioOutputMode = 'streaming' | 'web-audio' | 'worklet' | 'sdl';
+/**
+ * Selectable output (#294):
+ *   - `engine`: the buffered engine. A worker reads, decodes and resamples into a deck ring,
+ *     and a two-deck WASM mixer in an AudioWorklet plays it (gapless, crossfade, varispeed).
+ *     It plays every format, local files included.
+ *   - `native`: one `<audio>` element per track through the same speaker DSP. Listening
+ *     rooms use it for its media clock.
+ */
+export type AudioOutputMode = 'native' | 'engine';
+
+export const DEFAULT_OUTPUT_MODE: AudioOutputMode = 'engine';
+
+/**
+ * What a backend plays. A remote file by URL (the catalog's `size` saves a request), or
+ * a file already in hand: a local file (`blob`) or bytes (`bytes`), named for format detection.
+ */
+export type AudioSource =
+  | { url: string; size?: number }
+  | { blob: Blob; name: string }
+  | { bytes: ArrayBuffer; name?: string };
 
 export interface AudioPlaybackState {
   isPlaying: boolean;
@@ -21,15 +39,14 @@ export interface DecodedPcmView {
 }
 
 /**
- * What the live backend can honor right now. May change per track (e.g. the
- * streaming facade on its hi-fi path cannot seek). UI reads this instead of
- * inferring from output mode or playback path.
+ * What the live backend can honor right now. May change per track (e.g. pitch hold
+ * above the stretch cap). UI reads this instead of inferring from output mode or
+ * playback path.
  */
 export interface AudioBackendCapabilities {
   /**
-   * False when this backend cannot make sound in this browser: the worklet
-   * backends need AudioWorklet, and `sdl` also needs cross-origin isolation
-   * (SharedArrayBuffer). Loads then reject; nothing falls back to a
+   * False when this backend cannot make sound in this browser: the engine needs
+   * AudioWorklet and module workers. Loads then reject; nothing falls back to a
    * main-thread ScriptProcessor.
    */
   playable: boolean;
@@ -37,7 +54,7 @@ export interface AudioBackendCapabilities {
   playbackRate: boolean;
   /**
    * The speed control can keep the original pitch: the dsp-chain worklet's
-   * pitch-hold stage (src/sdl/dsp_stretch.h) for graph sources, `<audio>`
+   * pitch-hold stage (src/engine/dsp_stretch.h) for graph sources, `<audio>`
    * preservesPitch for the native streaming path. False when only varispeed is
    * possible (the Web Audio DSP fallback, or a format above the stretch cap).
    */
@@ -46,6 +63,8 @@ export interface AudioBackendCapabilities {
   crossfade: boolean;
   /** Output device selection (AudioContext.setSinkId). */
   sinkId: boolean;
+  /** Local files (`blob` / `bytes` sources) play here. */
+  localFiles: boolean;
 }
 
 /** Permissive default for callers that have no backend yet. */
@@ -57,12 +76,12 @@ export const DEFAULT_AUDIO_BACKEND_CAPABILITIES: AudioBackendCapabilities = {
   gapless: true,
   crossfade: true,
   sinkId: false,
+  localFiles: true,
 };
 
 /**
  * Playback clock for listening rooms (#209). Same semantics as
- * HTMLMediaElement.currentTime; only the native `<audio>` streaming path
- * provides one in the MVP.
+ * HTMLMediaElement.currentTime; only the native backend provides one.
  */
 export interface SyncClock {
   /** Seconds into the current track. */
@@ -76,28 +95,46 @@ export interface SyncClock {
 }
 
 /**
- * Options of every load. `signal` covers the loading phase: aborting it stops the
- * requests and rejects the load with an `AbortError`. A stream that is already playing
- * is ended by `stop()` or the next load, not by the signal.
+ * Options of a load. `signal` covers the loading phase: aborting it stops the requests
+ * and rejects the load with an `AbortError`. A track that is already playing is ended
+ * by `stop()` or the next load, not by the signal.
  */
 export interface BackendLoadOptions {
   signal?: AbortSignal;
-}
-
-/** Options of the URL loads. */
-export interface UrlLoadOptions extends BackendLoadOptions {
+  /**
+   * The track's identity (its catalog `url`). A preloaded source with the same key is
+   * promoted instead of loaded again. Defaults to the source's URL.
+   */
+  key?: string;
   /** Library metadata duration (seconds); the file header refines it where it can. */
   expectedDuration?: number;
-  /** Size in bytes from the catalog row: saves the size request on hosts that hide `Content-Range`. */
-  size?: number;
+  /** Start here (seconds) instead of at 0. */
+  startAt?: number;
 }
 
-/** Stable contract shared by every selectable audio implementation. */
+/** The queued successor (gapless / crossfade). */
+export interface PreloadRequest {
+  source: AudioSource;
+  /** Identity: the successor's catalog `url` (matched against the next load's `key`). */
+  key: string;
+  /** Library metadata duration (seconds). */
+  duration?: number;
+}
+
+export interface PreloadOptions {
+  /** Ends the preload: its requests stop. The engine aborts it when the successor changes. */
+  signal?: AbortSignal;
+}
+
+/** The one contract of both outputs; PlaybackEngine never branches on the mode. */
 export interface AudioBackend {
   initialize(): Promise<void>;
   destroy(): void;
-  loadFromArrayBuffer(buffer: ArrayBuffer, filename?: string, options?: BackendLoadOptions): Promise<void>;
-  loadFromURL?(url: string, options?: UrlLoadOptions): Promise<void>;
+  load(source: AudioSource, options?: BackendLoadOptions): Promise<void>;
+  /** Get the successor ready so it follows without a gap (or crossfades in). */
+  preload(request: PreloadRequest, options?: PreloadOptions): void;
+  clearPreload(): void;
+  setGaplessSettings(settings: GaplessSettings): void;
   play(): void | Promise<void>;
   pause(): void;
   stop(): void;
@@ -112,56 +149,28 @@ export interface AudioBackend {
   setPlaybackRate(rate: number, preservePitch?: boolean): void;
   setEQGains(gains: number[]): void;
   /** Apply ReplayGain loudness offset as a linear gain multiplier. */
-  setReplayGainLinear?(linear: number): void;
-  setReplayGainLimiter?(enabled: boolean): void;
+  setReplayGainLinear(linear: number): void;
+  setReplayGainLimiter(enabled: boolean): void;
   getAnalyser(): AnalyserNode | null;
+  /**
+   * `alreadyPlayingNext`: the preloaded successor is playing (at a gapless boundary, or
+   * from the start of a crossfade); otherwise the track ended and nothing follows.
+   */
   setOnEndedCallback(callback?: (event?: TrackTransitionEvent) => void): void;
   setStateChangeCallback(callback: (state: AudioPlaybackState) => void): void;
   getState(): AudioPlaybackState;
   getCapabilities(): AudioBackendCapabilities;
+  getPlaybackPath(): PlaybackPathInfo | null;
+  /**
+   * Full-file decoded PCM for display chores (scrubber peaks / RMS). Both outputs
+   * stream, so this is null unless a backend already holds a whole decode.
+   */
+  getDecodedPcm(): DecodedPcmView | null;
+  /** Room sync clock; null when the backend has none (rooms use the native output). */
+  getSyncClock(): SyncClock | null;
 }
 
-/** Optional controls used by the streaming and Worklet implementations. */
-export interface ConfigurableAudioBackend extends AudioBackend {
-  setGaplessSettings?(settings: GaplessSettings): void;
-  /** @deprecated Use setGaplessSettings */
-  setCrossfadeEnabled?(enabled: boolean): void;
-  preloadNext?(options: PreloadNextOptions | string): void;
-  clearPreload?(): void;
-  setPCMCallback?(
-    callback: ((buffer: Float32Array, channels: number, sampleRate: number) => void) | undefined
-  ): void;
-  getPlaybackPath?(): PlaybackPathInfo | null;
-  /**
-   * Full-file decoded PCM for display chores (scrubber peaks / RMS).
-   * Streaming/native paths return null — no second decode.
-   */
-  getDecodedPcm?(): DecodedPcmView | null;
-  /** Room sync clock; null when the active path cannot provide one (rooms need streaming). */
-  getSyncClock?(): SyncClock | null;
-  /** Force the native `<audio>` path on subsequent loads (listening rooms). */
-  setNativeOnly?(enabled: boolean): void;
-  loadFromURLStreaming?(
-    url: string,
-    options?: UrlLoadOptions & {
-      cachedResponse?: Response;
-      /** Tee the download into the offline cache while it plays (remote files only). */
-      cache?: boolean;
-      onProgress?: (loaded: number, total: number | null) => void;
-    }
-  ): Promise<void>;
-  /**
-   * A local file on the same graph as remote tracks (#284): FLAC through the hi-fi stream
-   * session (range reads from the Blob, so seek never reads the whole file), other
-   * formats decoded whole. Backends without it get `loadFromArrayBuffer`.
-   */
-  loadFromBlob?(blob: Blob, options: BlobLoadOptions): Promise<void>;
-}
-
-export interface BlobLoadOptions extends BackendLoadOptions {
-  /** The track's `url`: identity for gapless preload; never fetched. */
-  key: string;
-  /** File name, for format detection and decode errors. */
-  name: string;
-  expectedDuration?: number;
+/** The URL a source is fetched from, or null for a file in hand. */
+export function sourceUrl(source: AudioSource): string | null {
+  return 'url' in source ? source.url : null;
 }

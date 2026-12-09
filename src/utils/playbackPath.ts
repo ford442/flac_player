@@ -1,10 +1,15 @@
-/**
- * Byte threshold above which full-file decode is avoided (32 MB) in the worklet / SDL modes,
- * and the largest file the streaming mode keeps in the offline cache while it plays.
- */
+// How the live track reaches the speakers (the transport bar's path badge). Pure: the
+// engine worker imports STREAMING_THRESHOLD_BYTES.
+
+/** Largest remote file the engine tees into the offline cache while it plays (32 MB). */
 export const STREAMING_THRESHOLD_BYTES = 32 * 1024 * 1024;
 
-export type DecodeStrategy = 'buffered' | 'hifi-stream' | 'native-stream';
+/**
+ * - `engine-stream`: FLAC through the engine worker (one download that plays as it arrives)
+ * - `engine-decoded`: any other format, decoded whole by the browser into the same deck ring
+ * - `native-stream`: an `<audio>` element (the native output)
+ */
+export type DecodeStrategy = 'engine-stream' | 'engine-decoded' | 'native-stream';
 
 export interface PlaybackPathInfo {
   strategy: DecodeStrategy;
@@ -21,55 +26,25 @@ export function isFlacUrl(url: string): boolean {
   }
 }
 
-/**
- * Choose decode strategy from file size and output mode.
- *
- * Streaming mode never downloads a FLAC whole before it plays: every FLAC goes through the
- * hi-fi stream (one download that plays as it arrives) and everything else through `<audio>`.
- * The worklet and SDL modes decode small files whole (best seek) and stream large ones
- * through a bounded PCM ring.
- */
-export function selectDecodeStrategy(
-  contentLength: number | null,
-  options: {
-    outputMode: 'streaming' | 'worklet' | 'web-audio' | 'sdl';
-    url: string;
-    forceStream?: boolean;
-  }
-): DecodeStrategy {
-  const { outputMode, url, forceStream } = options;
-  const large = contentLength !== null && contentLength >= STREAMING_THRESHOLD_BYTES;
-
-  if (outputMode === 'streaming') {
-    return isFlacUrl(url) ? 'hifi-stream' : 'native-stream';
-  }
-
-  if (outputMode === 'worklet' || outputMode === 'sdl') {
-    return large || forceStream ? 'hifi-stream' : 'buffered';
-  }
-
-  return 'buffered';
-}
-
 export function describePlaybackPath(strategy: DecodeStrategy): PlaybackPathInfo {
   switch (strategy) {
-    case 'hifi-stream':
+    case 'engine-stream':
       return {
         strategy,
-        label: 'Hi-Fi streaming',
-        detail: 'WASM FLAC decoder → bounded PCM ring (worklet or the WASM engine). Plays while the file downloads; seek restarts the decoder at the target frame; same-format queue items splice gaplessly.',
+        label: 'Engine streaming',
+        detail: 'Worker: one download → WASM FLAC decoder → windowed-sinc resampler → deck ring → two-deck WASM mixer (AudioWorklet). Plays while the file downloads; seeks are sample-accurate; gapless and crossfade between decks.',
+      };
+    case 'engine-decoded':
+      return {
+        strategy,
+        label: 'Engine (browser decode)',
+        detail: 'decodeAudioData of the whole file → the same deck ring and mixer as FLAC (formats the WASM decoder does not read).',
       };
     case 'native-stream':
       return {
         strategy,
         label: 'Native streaming',
         detail: 'Browser <audio> element with HTTP range requests',
-      };
-    case 'buffered':
-      return {
-        strategy,
-        label: 'Buffered decode',
-        detail: 'Full-file WASM decode loaded into memory (best seek, small/medium files)',
       };
   }
 }

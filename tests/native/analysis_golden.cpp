@@ -8,7 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
-#include "../../src/sdl/dsp_fft.h"
+#include "../../src/engine/dsp_fft.h"
 
 #if !defined(__wasm_simd128__)
 #error "build with -msimd128"

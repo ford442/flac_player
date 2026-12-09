@@ -30,10 +30,9 @@ sites from embedding the bundle.
 
 | Feature | Without isolation |
 |---|---|
-| Worklet backend play ring / projectM tap | Falls back to `chunk` / `postMessage` transport (works, more main-thread copies) |
-| Analysis ring (`?gpu_fft=1` live spectrum, WASM FFT golden) | Off; the visualizer reads the `AnalyserNode` |
-| WASM engine (legacy mode `sdl`) | Disabled; it requires shared WASM memory |
-| Streaming (default), EQ, ShaderGUI, projectM | Unaffected (projectM is built without `-pthread`) |
+| Engine (default) deck rings | Travel as transferred chunks over a worker ↔ processor `MessagePort` (plays the same; the main thread is still out of the data path) |
+| Analysis ring (projectM PCM feed, `?gpu_fft=1` live spectrum, WASM FFT golden) | Off; they read the `AnalyserNode` |
+| Native streaming, EQ, ShaderGUI, projectM | Unaffected (no WASM module uses `-pthread`) |
 
 The 🎛 debug panel in ShaderGUI shows `crossOriginIsolated: yes/no`.
 

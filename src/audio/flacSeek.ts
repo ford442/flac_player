@@ -1,5 +1,5 @@
 /**
- * FLAC stream-seek helpers for the hi-fi streaming paths (worklet ring / SDL play ring).
+ * FLAC stream-seek helpers for the engine worker (src/workers/engineWorker.ts).
  *
  * Seeking a remote FLAC without downloading it:
  *   1. read the metadata header (STREAMINFO + optional SEEKTABLE) with a small Range GET

@@ -12,17 +12,16 @@ import {
 
 /**
  * Speaker DSP (ReplayGain + pre-amp -> pitch hold -> EQ -> true-peak limiter ->
- * volume) as one AudioWorkletNode running src/sdl/dsp_chain.h compiled to
- * public/dsp-chain.wasm, for every backend (the `sdl` engine plays into it
- * too). AudioContextManager wires it between the backend input and the
- * analyser and keeps a GainNode / EQChain / LimiterNode chain in the same order
- * as the fallback when the module or AudioWorklet is unavailable (mirrors
- * SpeexDSP → linear resampling). The fallback has no pitch hold (the speed
- * control is then varispeed), and its limiter has no true-peak detection.
+ * volume) as one AudioWorkletNode running src/engine/dsp_chain.h compiled to
+ * public/dsp-chain.wasm, for every output. AudioContextManager wires it between
+ * the backend input and the analyser and keeps a GainNode / EQChain / LimiterNode
+ * chain in the same order as the fallback when the module or AudioWorklet is
+ * unavailable. The fallback has no pitch hold (the speed control is then
+ * varispeed), and its limiter has no true-peak detection.
  *
  * The processor also copies its output into an analysis ring (analysisRing.ts)
- * when the page is cross-origin isolated — the Web Audio backends' side of the
- * shared PCM tap that SDL writes from its audio callback.
+ * when the page is cross-origin isolated: the post-DSP PCM tap that meters and
+ * the projectM feed read.
  */
 
 const DSP_CHAIN_PROCESSOR_URL = new URL('./worklets/dspChainProcessor.js', import.meta.url);

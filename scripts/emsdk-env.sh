@@ -16,7 +16,7 @@
 #
 # Bumping the pin: edit scripts/emsdk-version, then
 #   (cd emsdk && ./emsdk install <ver> && ./emsdk activate <ver>)
-#   npm run build:wasm && npm run build:wasm:dsp && npm run build:wasm:resampler && npm run build:projectm
+#   npm run build:wasm:dsp && npm run build:projectm
 # and commit every rebuilt public/ artifact and *.sha256 in the same PR (each
 # source hash covers scripts/emsdk-version, so verify:wasm fails until you do).
 

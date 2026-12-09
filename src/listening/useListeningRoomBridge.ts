@@ -1,8 +1,8 @@
 // Listening rooms — glue between the PlaybackEngine and useListeningRoom.
 //
-// Builds the stable player adapter the room drives, resolves room track ids
-// to catalog tracks, and keeps the engine on the streaming/native clock while
-// a room is active (MVP: streaming backend only).
+// Builds the stable player adapter the room drives and resolves room track ids
+// to catalog tracks. While a room is active the engine plays through the native
+// output (its `<audio>` clock); setSyncMode switches it and resumes the track.
 
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { PlaylistTrack } from '../types/library';
@@ -11,7 +11,7 @@ import { sharedAudioContextManager } from '../audio/AudioContextManager';
 import type { PlaybackEngine } from '../player/PlaybackEngine';
 import type { PlayerStore } from '../player/playerStore';
 import { hasLoadedTrack } from '../player/transport';
-import { useQueue, useSettings, useTransport } from '../player/selectors';
+import { useQueue, useTransport } from '../player/selectors';
 import { trackSource } from '../types/track';
 import { useListeningRoom, type ListeningRoomPlayer, type UseListeningRoomResult } from './useListeningRoom';
 import type { HostSample } from './hostPublisher';
@@ -51,8 +51,6 @@ export function useListeningRoomBridge(options: ListeningRoomBridgeOptions): Use
   const trackCacheRef = useRef(new Map<string, PlaylistTrack>());
   const libraryFetchRef = useRef<Promise<void> | null>(null);
   const queueApplySeqRef = useRef(0);
-  const suppressHostSampleRef = useRef(false);
-  const reloadedForRef = useRef<string | null>(null);
 
   const resolveTracks = useCallback(async (ids: string[]): Promise<Map<string, PlaylistTrack>> => {
     const cache = trackCacheRef.current;
@@ -122,7 +120,7 @@ export function useListeningRoomBridge(options: ListeningRoomBridgeOptions): Use
     getHostSample: (): HostSample | null => {
       const { transport, queue } = store.getState();
       const { currentTrack, status } = transport;
-      if (suppressHostSampleRef.current || !currentTrack || !isShareableTrackId(currentTrack.id)) return null;
+      if (!currentTrack || !isShareableTrackId(currentTrack.id)) return null;
       if (status === 'loading') {
         return { trackId: currentTrack.id, trackIndex: queue.currentIndex, position: 0, playing: false, rate: 1, loading: true };
       }
@@ -175,43 +173,10 @@ export function useListeningRoomBridge(options: ListeningRoomBridgeOptions): Use
   });
   const role = room.endedReason ? null : room.role;
 
-  // Room clock = native <audio>; guests also stop advancing their own queue.
+  // Room clock = the native output's <audio>; guests also stop advancing their own queue.
   useEffect(() => {
     engine.setSyncMode(role ?? 'off');
   }, [engine, role]);
-
-  // MVP rooms run on the streaming backend only; the engine resumes the loaded track there.
-  const outputMode = useSettings((s) => s.outputMode);
-  useEffect(() => {
-    if (!role || outputMode === 'streaming') return;
-    engine.setOutputMode('streaming');
-    latest.current.addToast('Listening rooms use the streaming backend', 'info');
-  }, [engine, role, outputMode]);
-
-  // Host: a track playing on the hi-fi/worklet path has no room clock — reload it natively in place.
-  const currentTrack = useTransport((t) => t.currentTrack);
-  const status = useTransport((t) => t.status);
-  const graphGeneration = useTransport((t) => t.graphGeneration);
-  useEffect(() => {
-    if (role !== 'host' || !currentTrack || !isShareableTrackId(currentTrack.id)) return;
-    if (!hasLoadedTrack(status) || outputMode !== 'streaming') return;
-    if (engine.getSyncClock() || reloadedForRef.current === currentTrack.id) return;
-    reloadedForRef.current = currentTrack.id;
-    suppressHostSampleRef.current = true;
-    const { queue } = store.getState();
-    void engine.load(currentTrack, {
-      index: queue.tracks[queue.currentIndex]?.id === currentTrack.id ? queue.currentIndex : undefined,
-      autoplay: status === 'playing',
-      restorePosition: false,
-      startAt: engine.clock.now(),
-      silent: true,
-    }).finally(() => { suppressHostSampleRef.current = false; });
-    // graphGeneration: a replaced backend may have lost the native path.
-  }, [engine, store, role, currentTrack, status, outputMode, graphGeneration]);
-
-  useEffect(() => {
-    if (!role) reloadedForRef.current = null;
-  }, [role]);
 
   return room;
 }

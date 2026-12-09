@@ -1,4 +1,4 @@
-import type { ConfigurableAudioBackend } from '../types/audio';
+import type { AudioBackend } from '../types/audio';
 import type { PlaylistTrack } from '../types/library';
 import { fetchReplayGainFromUrl } from '../utils/fetchReplayGain';
 import { LOCAL_URL_SCHEME } from '../types/track';
@@ -9,7 +9,7 @@ import {
 } from '../utils/replayGain';
 
 /** A backend or the PlaybackEngine (which re-applies it to each new backend). */
-export type ReplayGainTarget = Pick<ConfigurableAudioBackend, 'setReplayGainLinear' | 'setReplayGainLimiter'>;
+export type ReplayGainTarget = Pick<AudioBackend, 'setReplayGainLinear' | 'setReplayGainLimiter'>;
 
 export interface ReplayGainApplicationOptions {
   player: ReplayGainTarget | null;
@@ -44,9 +44,9 @@ export function applyReplayGainToPlayer({
   queueIndex,
   settings,
 }: ReplayGainApplicationOptions): void {
-  if (!player?.setReplayGainLinear) return;
+  if (!player) return;
 
   const linear = computeReplayGainLinear(track, settings, { queue, index: queueIndex });
   player.setReplayGainLinear(linear);
-  player.setReplayGainLimiter?.(settings.limiterEnabled);
+  player.setReplayGainLimiter(settings.limiterEnabled);
 }

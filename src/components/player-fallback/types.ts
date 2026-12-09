@@ -6,10 +6,8 @@ import type { AudioOutputMode } from '../../types/audio';
  * exhaustive at compile time).
  */
 export const OUTPUT_MODE_LABELS: Readonly<Record<AudioOutputMode, string>> = {
-  streaming: 'Streaming (recommended)',
-  worklet: 'AudioWorklet (buffered)',
-  'web-audio': 'Web Audio (buffered)',
-  sdl: 'WASM engine',
+  engine: 'Engine (recommended)',
+  native: 'Native streaming',
 };
 
 export type ViewTab = 'library' | 'now-playing' | 'queue' | 'playlists' | 'generate' | 'convert' | 'settings';

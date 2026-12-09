@@ -1,8 +1,15 @@
+// Both outputs (#294) reach the shared analyser in real Chromium, and the projectM feed
+// reads the post-DSP analysis ring whichever output plays.
 import { describe, expect, it } from 'vitest';
 import { AudioContextManager } from '../../src/audio/AudioContextManager';
 import { createAudioBackend } from '../../src/audio/createAudioBackend';
-import type { ConfigurableAudioBackend } from '../../src/types/audio';
-import type { AudioOutputMode } from '../../src/types/audio';
+import type { AudioBackend, AudioOutputMode } from '../../src/types/audio';
+import {
+  createProjectMPCMFeed,
+  registerInAppProjectMHost,
+  unregisterInAppProjectMHost,
+  type InAppProjectMHost,
+} from '../../src/utils/projectMBridge';
 
 const FIXTURE_DURATION_SECONDS = 1;
 const ACTIVITY_TIMEOUT_MS = 1_500;
@@ -63,7 +70,7 @@ async function waitForNonSilentPcm(
 
 async function withBackend(
   mode: AudioOutputMode,
-  run: (backend: ConfigurableAudioBackend, manager: AudioContextManager) => Promise<void>
+  run: (backend: AudioBackend, manager: AudioContextManager) => Promise<void>
 ): Promise<void> {
   const manager = new AudioContextManager();
   const backend = await createAudioBackend(mode, manager);
@@ -80,84 +87,62 @@ async function withBackend(
   }
 }
 
+/** The in-app projectM host's PCM, fed from the analysis ring (createProjectMPCMFeed). */
+function captureProjectMFeed() {
+  let calls = 0;
+  let peak = 0;
+  let channels = 0;
+  const host: InAppProjectMHost = {
+    addPCM(buffer, ch) {
+      calls += 1;
+      channels = ch;
+      for (const sample of buffer) peak = Math.max(peak, Math.abs(sample));
+    },
+  };
+  registerInAppProjectMHost(host);
+  const detach = createProjectMPCMFeed();
+  return {
+    peak: () => peak,
+    calls: () => calls,
+    channels: () => channels,
+    stop: () => { detach(); unregisterInAppProjectMHost(host); },
+  };
+}
+
 describe('real browser audio pipeline', () => {
-  it('decodes FLAC through web-audio and reaches the shared analyser', async () => {
-    await withBackend('web-audio', async (backend, manager) => {
-      const response = await fetch(fixtureUrl);
-      expect(response.ok).toBe(true);
-      await backend.loadFromArrayBuffer(await response.arrayBuffer(), 'test.flac');
+  for (const mode of ['engine', 'native'] as const) {
+    it(`plays a FLAC URL through the ${mode} output into the analyser and the projectM feed`, async () => {
+      await withBackend(mode, async (backend, manager) => {
+        const feed = captureProjectMFeed();
+        try {
+          await backend.load({ url: fixtureUrl }, { expectedDuration: FIXTURE_DURATION_SECONDS });
+          expect(backend.getPlaybackPath()?.strategy).toBe(mode === 'engine' ? 'engine-stream' : 'native-stream');
+          expect(backend.getState().duration).toBeCloseTo(FIXTURE_DURATION_SECONDS, 2);
+          await manager.resume();
+          await backend.play();
 
-      expect(backend.getState().duration).toBeCloseTo(FIXTURE_DURATION_SECONDS, 2);
-      await manager.resume();
-      await backend.play();
+          const [activity, pcmPeak] = await Promise.all([
+            waitForAnalyserActivity(backend.getAnalyser()!),
+            waitForNonSilentPcm(feed.peak),
+          ]);
+          expect(activity.waveformPeak).toBeGreaterThan(0.0001);
+          expect(activity.frequencyPeakDb).toBeGreaterThan(backend.getAnalyser()!.minDecibels + 3);
+          expect(feed.calls()).toBeGreaterThan(0);
+          expect(feed.channels()).toBe(2);
+          expect(pcmPeak).toBeGreaterThan(0.0001);
 
-      const activity = await waitForAnalyserActivity(backend.getAnalyser()!);
-      expect(activity.waveformPeak).toBeGreaterThan(0.0001);
-      expect(activity.frequencyPeakDb).toBeGreaterThan(backend.getAnalyser()!.minDecibels + 3);
-    });
-  });
-
-  it('stream-decodes FLAC through the hifi Worklet path with PCM and analyser output', async () => {
-    await withBackend('worklet', async (backend, manager) => {
-      const response = await fetch(fixtureUrl);
-      expect(response.ok).toBe(true);
-      const fixture = await response.arrayBuffer();
-      let pcmCallbacks = 0;
-      let pcmPeak = 0;
-
-      backend.setPCMCallback?.((buffer) => {
-        pcmCallbacks += 1;
-        for (const sample of buffer) pcmPeak = Math.max(pcmPeak, Math.abs(sample));
+          // Pause is a message to the output; the shared AudioContext keeps running.
+          backend.pause();
+          expect(backend.getState().isPlaying).toBe(false);
+          await new Promise((resolve) => window.setTimeout(resolve, 50));
+          expect(manager.getContext().state).toBe('running');
+          await backend.play();
+          expect(manager.getContext().state).toBe('running');
+          expect(backend.getState().isPlaying).toBe(true);
+        } finally {
+          feed.stop();
+        }
       });
-      expect(backend.loadFromURLStreaming).toBeTypeOf('function');
-      await backend.loadFromURLStreaming!(fixtureUrl, {
-        expectedDuration: FIXTURE_DURATION_SECONDS,
-        cachedResponse: new Response(fixture.slice(0), {
-          headers: {
-            'content-length': String(fixture.byteLength),
-            'content-type': 'audio/flac',
-          },
-        }),
-      });
-
-      expect(backend.getPlaybackPath?.()?.strategy).toBe('hifi-stream');
-      expect(backend.getState()).toMatchObject({
-        isPlaying: true,
-        duration: FIXTURE_DURATION_SECONDS,
-      });
-
-      const [activity, observedPcmPeak] = await Promise.all([
-        waitForAnalyserActivity(backend.getAnalyser()!),
-        waitForNonSilentPcm(() => pcmPeak),
-      ]);
-      expect(pcmCallbacks).toBeGreaterThan(0);
-      expect(observedPcmPeak).toBeGreaterThan(0.0001);
-      expect(activity.waveformPeak).toBeGreaterThan(0.0001);
-
-      // Pause is a processor message; the shared AudioContext keeps running.
-      backend.pause();
-      expect(backend.getState().isPlaying).toBe(false);
-      await new Promise((resolve) => window.setTimeout(resolve, 50));
-      expect(manager.getContext().state).toBe('running');
-      void backend.play();
-      expect(manager.getContext().state).toBe('running');
-      expect(backend.getState().isPlaying).toBe(true);
     });
-  });
-
-  it('routes the streaming facade hi-fi path (any FLAC size) into the shared analyser', async () => {
-    await withBackend('streaming', async (backend, manager) => {
-      expect(backend.loadFromURL).toBeTypeOf('function');
-      await backend.loadFromURL!(fixtureUrl, { expectedDuration: FIXTURE_DURATION_SECONDS });
-
-      // Streaming mode plays FLAC of any size while it downloads; there is no whole-file decode.
-      expect(backend.getPlaybackPath?.()?.strategy).toBe('hifi-stream');
-      expect(backend.getState().duration).toBeCloseTo(FIXTURE_DURATION_SECONDS, 2);
-      await manager.resume();
-      await backend.play();
-
-      const activity = await waitForAnalyserActivity(backend.getAnalyser()!);
-      expect(activity.waveformPeak).toBeGreaterThan(0.0001);
-    });
-  });
+  }
 });

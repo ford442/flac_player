@@ -10,15 +10,13 @@
   },
   "include": ["src/**/*"],
   "exclude": [
-    "src/sdl/build",
     // Other runtimes' entry points (own tsconfig). Page code never imports them: it
     // reaches them through `new URL(…, import.meta.url)` / audioWorklet.addModule.
     "src/workers",
     "src/sw/service-worker.ts",
     "src/sw/workbox-env.d.ts",
     "src/audio/worklets/audioWorkletGlobal.d.ts",
-    "src/audio/worklets/flacProcessor.ts",
     "src/audio/worklets/dspChainProcessor.js",
-    "src/audio/worklets/sdlEngineProcessor.js"
+    "src/audio/worklets/engineProcessor.ts"
   ]
 }

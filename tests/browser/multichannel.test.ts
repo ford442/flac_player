@@ -3,9 +3,10 @@ import { AudioContextManager } from '../../src/audio/AudioContextManager';
 import { createAudioBackend } from '../../src/audio/createAudioBackend';
 import type { AudioOutputMode } from '../../src/types/audio';
 
-// #259 A1: 5.1 / 7.1 must reach the destination at full width on every speaker-DSP
-// path. The old fallback kept a DynamicsCompressorNode (clamped to 2 channels) in
-// the chain even with the limiter off, so surround was downmixed to stereo.
+// #259 A1 / #294: 5.1 / 7.1 must reach the destination at full width on every speaker-DSP
+// path, played by the engine (worker FLAC decode → deck ring → mixer → dsp-chain). The old
+// fallback kept a DynamicsCompressorNode (clamped to 2 channels) in the chain even with the
+// limiter off, so surround was downmixed to stereo.
 //
 // An AudioWorklet probe on the analyser output (the node that feeds the speaker
 // gain and destination) reports the channel count and per-channel energy. Each
@@ -84,7 +85,7 @@ async function probeChannels(
   try {
     await backend.initialize();
     const bytes = await (await fetch(new URL(`/tests/fixtures/${fixture}`, window.location.origin))).arrayBuffer();
-    await backend.loadFromArrayBuffer(bytes, fixture);
+    await backend.load({ bytes, name: fixture });
 
     const ctx = manager.getContext();
     await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([PROBE_SOURCE], { type: 'text/javascript' })));
@@ -132,7 +133,7 @@ describe('surround reaches the destination at full width (#259 A1)', () => {
     for (const path of paths) {
       it(`${fixture} through ${path.dsp} DSP, limiter ${path.limiter ? 'on' : 'off'}`, async () => {
         restoreDevice = pretendSurroundDevice();
-        const { report, dspEngine } = await probeChannels('web-audio', fixture, path);
+        const { report, dspEngine } = await probeChannels('engine', fixture, path);
         expect(dspEngine).toBe(path.dsp === 'wasm' ? 'wasm' : 'web-audio');
         expect(report.channels).toBe(channels);
         // Every channel carries its own sine (none silent, none zero-filled by an upmix).

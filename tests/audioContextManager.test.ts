@@ -66,7 +66,7 @@ describe('AudioContextManager native-rate policy (opt-in)', () => {
     expect(RecordingAudioContext.instances[0].constructorOptions.sampleRate).toBeUndefined();
   });
 
-  it('recreates on rate mismatch and restores volume, EQ, ReplayGain, and mute', async () => {
+  it('recreates on rate mismatch and restores volume, EQ and ReplayGain', async () => {
     restore = installRecordingAudioContext();
     allowAllSampleRates();
     const manager = nativeRateManager();
@@ -76,7 +76,6 @@ describe('AudioContextManager native-rate policy (opt-in)', () => {
     manager.setEQGains([1, 2, 3, 4, 5]);
     manager.setReplayGainLinear(0.5);
     manager.setReplayGainLimiter(true);
-    manager.setExternalPlaybackActive(true);
 
     let notified = 0;
     manager.subscribeGraphRecreated(() => {
@@ -92,13 +91,11 @@ describe('AudioContextManager native-rate policy (opt-in)', () => {
     expect(manager.getGraphGeneration()).toBe(1);
 
     const ctx = RecordingAudioContext.instances[1];
-    // ReplayGain, limiter in / out, master, speaker.
+    // ReplayGain, limiter in / out, master.
     expect(ctx.gainNodes[0].gain.value).toBeCloseTo(0.5, 6);
     expect(ctx.gainNodes[3].gain.value).toBeCloseTo(0.42, 6);
-    expect(ctx.gainNodes[4].gain.value).toBe(0);
     expect(ctx.compressorNodes[0].threshold.value).toBe(-1);
     expect(manager.getEQGains()).toEqual([1, 2, 3, 4, 5]);
-    expect(manager.isExternalPlaybackActive()).toBe(true);
   });
 
   it('keeps the same context for a same-rate follow-up track', async () => {
@@ -443,18 +440,6 @@ describe('AudioContextManager lifecycle (#259 A3 / A4 / A5 / A7)', () => {
     manager.unlock();
     expect(RecordingAudioContext.instances).toHaveLength(1);
     expect(manager.getState()).toBe('running');
-  });
-
-  it('moves to a silent sink while SDL owns the speakers and restores the device after', async () => {
-    restore = installRecordingAudioContext();
-    const manager = new AudioContextManager();
-    await manager.ensureForTrack({});
-    const ctx = RecordingAudioContext.instances[0];
-    await manager.setSinkId('usb-dac');
-    manager.setExternalPlaybackActive(true);
-    expect(ctx.setSinkIdCalls.at(-1)).toEqual({ type: 'none' });
-    manager.setExternalPlaybackActive(false);
-    expect(ctx.setSinkIdCalls.at(-1)).toBe('usb-dac');
   });
 
   it('falls back to the default output when the sink errors (device unplugged)', async () => {

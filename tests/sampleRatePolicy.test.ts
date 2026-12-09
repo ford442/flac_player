@@ -11,7 +11,6 @@ import {
   isRenderSizeMode,
   shouldRecreateContext,
 } from '../src/audio/sampleRatePolicy';
-import { resampleInterleavedLinear } from '../src/audio/linearResampler';
 import {
   RecordingAudioContext,
   installRecordingAudioContext,
@@ -106,19 +105,6 @@ describe('isSampleRateAccepted', () => {
     expect(RecordingAudioContext.instances).toHaveLength(0);
   });
 
-});
-
-describe('resampleInterleavedLinear', () => {
-  it('is a no-op when rates match', () => {
-    const pcm = new Float32Array([0, 1, 0, 1]);
-    expect(resampleInterleavedLinear(pcm, 2, 48000, 48000)).toBe(pcm);
-  });
-
-  it('changes frame count proportionally', () => {
-    const pcm = new Float32Array([0, 0, 1, 1, 0, 0]);
-    const out = resampleInterleavedLinear(pcm, 2, 48000, 24000);
-    expect(out.length).toBe(4);
-  });
 });
 
 describe('context option fallbacks', () => {

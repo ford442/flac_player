@@ -12,12 +12,12 @@ Dev builds have no service worker.
 | Precache manifest (app shell, `manifest.json`, icons) | precache | workbox-precache |
 | Navigations (e.g. `<base>/playlist/{id}`) | precached `<base>/index.html` (derived from the SW scope) | workbox-precache |
 | `GET /api/songs*` (same origin or `REACT_APP_API_URL` host) | network-first (the IndexedDB catalog is the offline copy) | `API_CACHE_NAME` |
-| SDL / projectM `.wasm`/`.js` | cache-first, 30 days | `flac-player-wasm-v2` |
+| `dsp-chain` / projectM `.wasm`/`.js` | cache-first, 30 days | `flac-player-wasm-v2` |
 | Audio files (`.flac .mp3 .wav .ogg .opus .m4a .aac`) | cache hit → served with `Range` (200/206/416); miss → network, not stored | `flac-player-tracks-v1` |
 
-The audio route is what lets the native `<audio>` path (non-FLAC tracks in `streaming`
-mode) play offline; the hi-fi and buffered paths read `flac-player-tracks-v1` directly
-via `getOrFetchTrack()`. Range slicing lives in `src/sw/rangeResponse.ts`.
+The audio route is what lets the Native streaming output (`<audio>`) play offline; the
+engine reads `flac-player-tracks-v1` directly (a cached track plays from slices of its
+`Blob`, no network) and tees a streamed FLAC into it. Range slicing lives in `src/sw/rangeResponse.ts`.
 
 ## Installability
 
@@ -46,7 +46,8 @@ playlists and the saved queue can hold them; rooms and share links never receive
 
 - Tracks are stored in Cache API `flac-player-tracks-v1`, keyed by their full URL.
 - Written by "Download for offline" (in the service worker via `DOWNLOAD_TRACK`, with
-  progress messages) and by `getOrFetchTrack()` on buffered/hi-fi playback.
+  progress messages), by the engine worker's cache tee while a FLAC streams
+  (`storage/trackCacheTee.ts`) and by `getOrFetchTrack()` for whole-file (`decodeAudioData`) loads.
 - An LRU manifest lives in `localStorage` (`flac_track_cache_lru`). When the total
   exceeds `MAX_CACHE_BYTES` (500 MB), least-recently-played tracks are evicted and
   `onCacheEviction` listeners are notified.

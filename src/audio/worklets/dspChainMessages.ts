@@ -1,6 +1,6 @@
 /**
  * Message protocol between DspChainNode (main thread) and the `dsp-chain`
- * AudioWorkletProcessor (dspChainProcessor.js), which runs src/sdl/dsp_chain.h
+ * AudioWorkletProcessor (dspChainProcessor.js), which runs src/engine/dsp_chain.h
  * (with the dsp_stretch.h pitch-hold stage) compiled to public/dsp-chain.wasm.
  * The processor imports these via JSDoc so `npm run typecheck` covers both sides.
  */

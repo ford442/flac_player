@@ -1,18 +1,18 @@
 # FLAC Player - Implementation Summary
 
-Last updated: September 2026
+Last updated: December 2026
 
 ## Project Overview
 
-A React/TypeScript high-fidelity audio player with **four interchangeable audio backends**, a **fail-closed WebGPU visualization session**, optional **projectM Milkdrop host**, and **library management** backed by `storage.noahcohn.com`.
+A React/TypeScript high-fidelity audio player with **two audio outputs behind one contract** (a buffered engine and native streaming), a **fail-closed WebGPU visualization session**, optional **projectM Milkdrop host**, and **library management** backed by `storage.noahcohn.com`.
 
 ## Key Features
 
 ### Audio
-- **Four backends:** Streaming (default), Web Audio, AudioWorklet, SDL-free WASM engine (legacy mode `sdl`)
-- **FLAC/WAV/MP3** via browser decode, libflac WASM, or CDN streaming
-- **5-band EQ**, playback rate (streaming / Web Audio), volume
-- **Crossfade / gapless** (streaming mode, 3 s fade)
+- **Two outputs:** Engine (default: worker-fed rings into a two-deck C++/WASM mixer worklet) and Native streaming (`<audio>`, listening rooms)
+- **FLAC/WAV/MP3**: FLAC decoded in WASM in the engine worker while it streams; other formats via `decodeAudioData` into the same ring
+- **5-band EQ**, playback rate (sinc varispeed, pitch hold), volume
+- **Gapless** (sample-exact across rate / channel changes) and **equal-power crossfade**
 - **Offline track cache** via Cache API (`trackCache.ts`)
 
 ### Library & playback
@@ -31,7 +31,7 @@ A React/TypeScript high-fidelity audio player with **four interchangeable audio 
 ### Build & quality
 - TypeScript strict mode, ESLint, `npm run typecheck`
 - Playwright smoke tests (`npm run test:e2e`)
-- WASM artifacts (playback engine, DSP, resampler, optional projectM) committed to `public/`
+- WASM artifacts (`dsp-chain.wasm`: speaker DSP + engine mixer + converters; optional projectM) committed to `public/`
 - CI: lint, typecheck, verify:wasm, production build
 
 ## Project Structure (abbreviated)
@@ -40,8 +40,11 @@ A React/TypeScript high-fidelity audio player with **four interchangeable audio 
 flac_player/
 ├── src/
 │   ├── components/       Player, LibraryView, QueuePanel, ShaderGUI, VisualizerShell, ProjectMHost
-│   ├── audio/            createAudioBackend, AudioContextManager, EQChain, analysisRing, flacDecoder, audioDecoder
-│   │   └── backends/     BaseAudioBackend + Streaming, WebAudio, Worklet, WASM engine
+│   ├── audio/            createAudioBackend, AudioContextManager, EQChain, analysisRing, mediaProbe
+│   │   ├── engine/       EngineBackend (default output), engine rings / messages / WASM loader
+│   │   └── backends/     BaseAudioBackend + NativeStreamingBackend
+│   ├── engine/           engine_mixer.h, dsp_sinc.h, dsp_chain.h … (C++ → public/dsp-chain.wasm)
+│   ├── workers/          engineWorker (reads, FLAC decode, conversion), libraryScanWorker
 │   ├── player/           PlaybackEngine, zustand store, selectors, persistence
 │   ├── hooks/            usePlayerActions, useLibraryState, useAudioSettings
 │   ├── api/              http.ts, schemas.ts, songApi.ts, library.ts
@@ -49,7 +52,7 @@ flac_player/
 │   ├── storage/          trackCache, queueStorage, playlistStore
 │   ├── visuals/          WebGPU probe + canvas policy; opt-in WebGL2; gpu resource modules, webgpuVisualizer, math
 │   └── projectm/         ProjectMEngine, projectm_host.cpp
-├── scripts/              build-wasm.sh, build-projectm-wasm.sh, verify-wasm-artifacts.sh
+├── scripts/              build-dsp-wasm.sh, build-projectm-wasm.sh, verify-wasm-artifacts.sh
 ├── docs/                 ARCHITECTURE.md, AUDIO_BACKENDS.md, API.md
 └── tests/                smoke.spec.ts (Playwright)
 ```
@@ -61,8 +64,7 @@ npm install
 npm start                    # dev server, COOP/COEP headers
 npm run build                # production (prebuilt WASM in public/)
 npm run build:all            # rebuild WASM modules + webpack
-npm run build:wasm           # playback engine
-npm run build:wasm:sdl3      # playback engine (legacy script name)
+npm run build:wasm           # = build:wasm:dsp: public/dsp-chain.wasm (DSP chain + engine mixer)
 npm run build:projectm       # optional Milkdrop WASM
 npm run verify:wasm          # CI artifact freshness check
 npm run typecheck && npm run lint
@@ -74,13 +76,13 @@ npm test                     # decoder unit + Playwright e2e
 Live against **`https://storage.noahcohn.com`**:
 
 - **Library** — full catalog, CORS, tags, ratings, search, smart mix
-- **Streaming playback** — default backend; range requests against Contabo/static files
-- **Gapless / ReplayGain** — shipped on shared graph; SDL gapless still unsupported
+- **Engine playback** — default output; one streaming GET per load / seek (range requests) against Contabo/static files
+- **Gapless / crossfade / ReplayGain** — sample-exact gapless and equal-power crossfade in the engine mixer (#294); ReplayGain in the shared dsp-chain
 - **Uploads** — storage admin → FLAC conversion → `songs.json` index
 
-Foundation refactor ([#193](https://github.com/ford442/flac_player/issues/193)) is **done**: playback backends live under `src/audio/backends/` with shared `BaseAudioBackend`, and playback lifecycle is owned by `usePlaybackController`. Native-rate `AudioContext` ([#194](https://github.com/ford442/flac_player/issues/194)) is **done**. WASM dual-backend hardening ([#212](https://github.com/ford442/flac_player/issues/212)) is **done** (512 MiB heap cap, configure ABI, SDL2 playback retired). Stream-seek ABI, SIMD DSP and SDL playback rate ([#219](https://github.com/ford442/flac_player/issues/219)) and hi-fi seek/gapless ([#220](https://github.com/ford442/flac_player/issues/220)) are **done**, as is the GPU FFT / WebGPU pass work ([#221](https://github.com/ford442/flac_player/issues/221)). See [ROADMAP.md](./ROADMAP.md).
+Foundation refactor ([#193](https://github.com/ford442/flac_player/issues/193)) is **done**: playback backends live under `src/audio/backends/` with shared `BaseAudioBackend`, and playback lifecycle is owned by `usePlaybackController`. Native-rate `AudioContext` ([#194](https://github.com/ford442/flac_player/issues/194)) is **done**. WASM dual-backend hardening ([#212](https://github.com/ford442/flac_player/issues/212)) is **done** (512 MiB heap cap, configure ABI, SDL2 playback retired). Stream-seek ABI, SIMD DSP and SDL playback rate ([#219](https://github.com/ford442/flac_player/issues/219)) and hi-fi seek/gapless ([#220](https://github.com/ford442/flac_player/issues/220)) are **done**, as is the GPU FFT / WebGPU pass work ([#221](https://github.com/ford442/flac_player/issues/221)). The four backends those issues built were replaced by one engine and native streaming in [#294](https://github.com/ford442/flac_player/issues/294). See [ROADMAP.md](./ROADMAP.md).
 - **Shareable playlists** — `?share=<id>` loads from `/api/share/<id>`
-- **Four audio backends** — user-selectable; lazy-loaded WASM engine chunk
+- **Two audio outputs** — user-selectable; the engine's worker, worklet and WASM load lazily
 - **Visualizer** — required WebGPU ShaderGUI + optional projectM split mode
 - **Offline cache** — per-track download via Cache API
 - **Tests** — Playwright smoke suite + decoder unit test

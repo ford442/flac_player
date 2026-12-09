@@ -12,10 +12,12 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
     scripts/emsdk-version \
     scripts/wasm-flags.sh \
     src/dsp/dsp_wasm_entry.cpp \
-    src/sdl/dsp_chain.h \
-    src/sdl/dsp_fft.h \
-    src/sdl/dsp_limiter.h \
-    src/sdl/dsp_loudness.h \
-    src/sdl/dsp_stretch.h \
+    src/engine/dsp_chain.h \
+    src/engine/dsp_fft.h \
+    src/engine/dsp_limiter.h \
+    src/engine/dsp_loudness.h \
+    src/engine/dsp_sinc.h \
+    src/engine/dsp_stretch.h \
+    src/engine/engine_mixer.h \
     | sort | sha256sum | awk '{print $1}'
 )

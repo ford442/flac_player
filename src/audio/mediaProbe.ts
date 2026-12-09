@@ -1,6 +1,6 @@
 // One ranged head read per URL, shared by everything that needs to know about a file
-// before (or while) it plays: the engine, the context rebuild policy, the hi-fi
-// session, ReplayGain, the metadata overlay and gapless preload.
+// before (or while) it plays: the engine, the context rebuild policy, the
+// Settings readout, ReplayGain, the metadata overlay and gapless preload.
 //
 //   probeMedia({ url, size? }) ──► GET Range: bytes=0-131071 ──► MediaProbe
 //        │                          (+ one HEAD, only when a 206 hides its

@@ -1,7 +1,7 @@
 // Folder enumeration shared by the main thread and the scan worker (#284). No catalog
 // or DOM dependencies, so the worker bundle stays small.
 
-/** File types a folder scan lists. Both play on the hi-fi graph (FLAC streams; WAV decodes whole). */
+/** File types a folder scan lists. Both play on the engine (FLAC streams; WAV decodes whole). */
 export const LOCAL_AUDIO_EXTENSIONS = ['.flac', '.wav', '.wave'] as const;
 
 export function isLocalAudioName(name: string): boolean {

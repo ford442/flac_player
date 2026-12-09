@@ -4,18 +4,18 @@ This document provides essential information for AI coding agents working on the
 
 ## Project Overview
 
-FLAC Player is a high-fidelity audio player web application with a **React/TypeScript frontend** and a **FastAPI Python backend**. It plays FLAC and WAV audio files directly in the browser and features a **four-backend audio engine** (streaming, Web Audio API, AudioWorklet, SDL-free C++ WASM engine) with real-time WebGPU shader visualization. It also includes advanced library management: track rating, tagging, smart playlist mixing, and playlist sharing.
+FLAC Player is a high-fidelity audio player web application with a **React/TypeScript frontend** and a **FastAPI Python backend**. It plays FLAC and WAV audio files directly in the browser and plays through **one buffered engine** (a worker-fed ring into a two-deck C++/WASM mixer in an AudioWorklet) or **native `<audio>` streaming**, with real-time WebGPU shader visualization. It also includes advanced library management: track rating, tagging, smart playlist mixing, and playlist sharing.
 
 **Key Capabilities:**
 - Play FLAC/WAV audio from URLs (HTTP/HTTPS, Google Cloud Storage)
-- Four audio output backends: **Streaming** (default), Web Audio API, AudioWorklet, WASM engine (legacy mode name: `sdl`)
+- Two audio outputs behind one contract: **Engine** (default; sample-exact gapless, equal-power crossfade, sinc varispeed) and **Native streaming** (`<audio>`; listening rooms)
 - Real-time audio visualization using WebGPU shaders (flat waveform + 3D cube + hardware GUI modes)
 - Music library management with ratings, tags, search, and filtering
 - Smart Mix: auto-generate queues based on shared tags
 - MusicBrainz API integration for auto-populating metadata
 - AI-generated track support (parses `generation_model`, `version`, `prompt`)
 - Playlist sharing with URL shortening (TinyURL)
-- Cross-origin isolation for AudioWorklet/SharedArrayBuffer support
+- Cross-origin isolation enables SharedArrayBuffer rings; without it the engine moves its rings as transferred chunks
 
 ## Technology Stack
 
@@ -23,9 +23,9 @@ FLAC Player is a high-fidelity audio player web application with a **React/TypeS
 |----------|------------|
 | Frontend | React 18, TypeScript, Tailwind CSS v4 (`src/index.css`, via `postcss-loader`) plus hand-written component CSS (ShaderGUI) |
 | Build System | Webpack 5 (ts-loader, postcss-loader), ESLint |
-| Audio (Native) | Web Audio API (`AudioContext`, `AnalyserNode`, `BufferSourceNode`) |
-| Audio (Worklet) | `AudioWorkletNode` running `flacProcessor.ts` (bundled worklet entry); SharedArrayBuffer play + tap rings, `chunk` message fallback; AudioWorklet required |
-| Audio (WASM) | C++ playback engine compiled via Emscripten; AudioWorklet output into the shared Web Audio graph (no SDL audio device) |
+| Audio (Engine) | Worker (`workers/engineWorker.ts`: fetch / Blob reads, WASM FLAC decode, sinc resampling) → deck rings (SharedArrayBuffer + Atomics, or MessagePort chunks) → `engineProcessor.ts` AudioWorklet running the two-deck mixer (`src/engine/engine_mixer.h`) |
+| Audio (Native) | `HTMLAudioElement` → `MediaElementSource` into the same graph (range requests) |
+| Audio (DSP) | `dsp-chain` AudioWorklet running `src/engine/dsp_chain.h` (ReplayGain → pitch hold → EQ → true-peak limiter → volume); one `public/dsp-chain.wasm` for every role |
 | Visualization | WebGPU API with WGSL shaders |
 | Backend | FastAPI, Pydantic v2, aiocache, httpx, uvicorn |
 | Storage | JSON file persistence (`data/songs/index.json`) |
@@ -43,8 +43,9 @@ FLAC Player is a high-fidelity audio player web application with a **React/TypeS
 flac_player/
 ├── public/                      # Static assets
 │   ├── index.html              # HTML template
-│   ├── sdl-audio.js            # C++ WASM playback module (generated via Emscripten)
-│   └── sdl-audio.wasm          # C++ WASM playback binary (generated)
+│   ├── dsp-chain.js            # Emscripten glue (generated; the worklets instantiate the .wasm themselves)
+│   ├── dsp-chain.wasm          # dsp_chain + mixer + sinc converter + FFT + loudness (generated, committed)
+│   └── dsp-source.sha256       # source hash checked by `npm run verify:wasm`
 ├── src/
 │   ├── components/
 │   │   ├── Player.tsx          # Main player UI component (~446 lines)
@@ -70,15 +71,19 @@ flac_player/
 │   │   ├── useBeatDetection.ts     # 5-band spectrum analysis + simple beat detection
 │   │   ├── useKnob.ts              # Rotary knob: pointer drag + ARIA slider keys
 │   │   └── useShaderUniforms.ts    # Shader uniform state management
-│   ├── sdl/
-│   │   ├── audio_engine.cpp    # C++ PCM and transport engine; no SDL audio device
-│   │   ├── engine_state.h / play_ring.h
-│   │   ├── dsp_fft.h           # fft_spectrum CPU golden (f32 Stockham, wasm SIMD) — built into dsp-chain.wasm
-│   │   ├── dsp_chain.h         # ReplayGain → pitch hold → EQ → limiter → volume — the shared DSP worklet
+│   ├── engine/                 # Header-only C++ compiled once into public/dsp-chain.wasm
+│   │   ├── engine_mixer.h      # two-deck mixer: gapless / equal-power crossfade, channel map, sinc varispeed
+│   │   ├── dsp_sinc.h          # Kaiser windowed-sinc converter (worker resampling, mixer varispeed)
+│   │   ├── dsp_chain.h         # ReplayGain → pitch hold → EQ → limiter → volume — the speaker DSP worklet
+│   │   ├── dsp_stretch.h       # pitch hold (Signalsmith Stretch, pinned in scripts/dsp-third-party.sh)
 │   │   ├── dsp_limiter.h       # true-peak look-ahead limiter (4× oversampled, channel-linked per frame)
-│   │   └── build.sh            # wrapper -> scripts/build-wasm.sh --sdl3
+│   │   ├── dsp_fft.h           # fft_spectrum CPU golden (f32 Stockham, wasm SIMD)
+│   │   └── dsp_loudness.h      # EBU R128 meter
 │   ├── dsp/
-│   │   └── dsp_wasm_entry.cpp  # C exports over dsp_chain.h + dsp_fft.h -> public/dsp-chain.wasm (scripts/build-dsp-wasm.sh)
+│   │   └── dsp_wasm_entry.cpp  # C exports over src/engine/*.h -> public/dsp-chain.wasm (scripts/build-dsp-wasm.sh)
+│   ├── workers/
+│   │   ├── engineWorker.ts     # engine worker: reads, FLAC decode, conversion, deck ring writes
+│   │   └── libraryScanWorker.ts
 │   ├── shaders/
 │   │   ├── waveform.ts         # WGSL shader for ShaderGUI
 │   │   └── waveform.wgsl       # ShaderGUI WGSL source of truth (layout tokens injected by waveform.ts)
@@ -87,17 +92,13 @@ flac_player/
 │   ├── index.tsx               # React entry point (StrictMode)
 │   ├── audio/                  # Shared graph + backend factory
 │   │   ├── createAudioBackend.ts
-│   │   ├── flacDecoder.ts, audioDecoder.ts   # decode (worker: src/workers/flacDecoderWorker.ts)
+│   │   ├── mediaProbe.ts       # the one ranged head read per file (size, range support, STREAMINFO, tags)
 │   │   ├── AudioContextManager.ts, DspChainNode.ts, EQChain.ts, LimiterNode.ts, analyserPolicy.ts
 │   │   ├── analysisRing.ts     # analysis ring reader / SAB allocation / active-tap registry
 │   │   ├── wasmFft.ts          # main-thread dsp_fft.h (dsp-chain.wasm `fft_spectrum`)
-│   │   ├── worklets/           # flacProcessor.ts, sdlEngineProcessor.js, dspChainProcessor.js (static, @ts-check)
-│   │   └── backends/           # Four selectable implementations
-│   │       ├── StreamingAudioPlayer.ts   # default — HTMLAudio + range requests
-│   │       ├── WebAudioPlayer.ts         # buffered Web Audio API
-│   │       ├── WorkletAudioPlayer.ts     # re-export of worklet/WorkletAudioPlayer
-│   │       ├── worklet/                  # AudioWorklet orchestration, hi-fi ring feeder, projectM tap reader
-│   │       └── Sdl3AudioPlayer.ts        # C++ WASM engine (legacy mode `sdl`)
+│   │   ├── worklets/           # engineProcessor.ts (bundled), dspChainProcessor.js (static, @ts-check)
+│   │   ├── engine/             # EngineBackend.ts (default output), engineRing.ts, engineMessages.ts, engineWasm.ts
+│   │   └── backends/           # BaseAudioBackend.ts, NativeStreamingBackend.ts (one <audio> per track)
 │   ├── player/                 # PlaybackEngine (backend lifecycle, load tokens, queue cursor, clock), zustand store, selectors, persistence (#258)
 │   ├── hooks/
 │   │   ├── usePlayerActions.ts       # Room-aware transport/queue actions (provided via PlayerActionsContext)
@@ -140,14 +141,12 @@ npm start                       # opens a browser tab; use `npm run start:ci` fo
 
 # Build WASM modules (requires the emsdk pinned in scripts/emsdk-version;
 # install that exact version, never `latest`: build scripts refuse other emcc)
-npm run build:wasm              # scripts/build-wasm.sh --sdl3
-npm run build:wasm:sdl3         # equivalent to bash src/sdl/build.sh
-npm run build:wasm:dsp          # dsp_chain.h + dsp_fft.h -> public/dsp-chain.{js,wasm} (EQ/ReplayGain worklet, fft_spectrum)
-npm run build:wasm:resampler    # SpeexDSP resampler
+npm run build:wasm              # = build:wasm:dsp (the only engine/DSP module)
+npm run build:wasm:dsp          # src/engine/*.h -> public/dsp-chain.{js,wasm} (speaker chain, mixer, converters, FFT, loudness)
 npm run build:projectm          # optional projectM Milkdrop host
-npm run verify:wasm             # CI: SDL + resampler + DSP chain + projectM source hashes (incl. emsdk pin)
+npm run verify:wasm             # CI: DSP chain + projectM source hashes (incl. emsdk pin)
 
-# Production build (webpack copies prebuilt public/sdl-*.wasm; no emsdk)
+# Production build (webpack copies prebuilt public/dsp-chain.wasm; no emsdk)
 npm run build
 
 # Full rebuild: WASM + webpack
@@ -198,53 +197,53 @@ Copy `.env.example` to `.env` for local development.
 
 ### Naming Conventions
 - Components: PascalCase (e.g., `Player.tsx`, `LibraryView.tsx`)
-- Utilities: camelCase (e.g., `api/songApi.ts`, `audio/flacDecoder.ts`)
+- Utilities: camelCase (e.g., `api/songApi.ts`, `audio/mediaProbe.ts`)
 - CSS classes: Tailwind v4 utilities in JSX (`flex`, `gap-2`, `bg-white/10`); app colors are `@theme` tokens in `src/index.css`
   (`bg-surface`, `bg-surface-raised`, `--color-gui-*`), not arbitrary `bg-[#…]` values. Hand-written CSS is unlayered, so it
   beats a utility on the same property; ShaderGUI's chassis keeps `box-sizing: content-box`.
-- Interfaces: PascalCase with descriptive names (e.g., `TransportState`, `AudioPlaybackState`, `FlacDecoderResult`)
+- Interfaces: PascalCase with descriptive names (e.g., `TransportState`, `AudioPlaybackState`, `MediaProbe`)
 
 ### Strict TypeScript Policy
 - `npm run typecheck` must pass alongside lint; CI runs both on every pull request.
 - Shared domain contracts belong in `src/types/`. Keep backend playback state (`AudioPlaybackState`) distinct from the player store (`player/playerStore.ts`).
 - Do not introduce explicit `any` in application code. Use `unknown` at API, worker, and storage boundaries, then narrow it with type guards.
-- Generated Emscripten glue under `public/sdl*.js` is excluded from TypeScript migration and must not be hand-edited.
+- Generated Emscripten glue (`public/dsp-chain.js`, `public/projectm/*.js`) is excluded from TypeScript and must not be hand-edited.
 
 ### Code Patterns
 - **Observer Pattern**: Players use `setStateChangeCallback` to notify UI of state changes
-- **Strategy Pattern**: Four audio player implementations share the `AudioBackend` / `ConfigurableAudioBackend` interface via `createAudioBackend()`
+- **Strategy Pattern**: The two outputs share the `AudioBackend` / `ConfigurableAudioBackend` contract (`load(source, { signal })`, `preload`) via `createAudioBackend()`
 - **Manual Resource Management**: WebGPU resources and audio nodes must be explicitly destroyed
 
 ## Critical Architecture Details
 
 ### Audio Backend Selection
 `PlaybackEngine` (`src/player/PlaybackEngine.ts`, plain TS) owns backend lifecycle — load/play/queue
-advance, load tokens, the clock — and builds one of four backends via `createAudioBackend()` (lazy dynamic
+advance, load tokens, the clock — and builds one of two outputs via `createAudioBackend()` (lazy dynamic
 imports), once per output mode. It writes the zustand store (`player/playerStore.ts`); components read it
-through selectors (`player/selectors.ts`) and call `useActions()`. `Player.tsx` does not choose the backend:
-1. **Streaming** (`audio/backends/StreamingAudioPlayer.ts`) - Default. FLAC of any size plays while it downloads (one streaming GET → hi-fi decoder → worklet ring, teed into the offline cache); other formats use HTMLAudioElement + HTTP range requests (crossfade support). Loads are abortable and share one `probeMedia` head read per file
-2. **Web Audio** (`audio/backends/WebAudioPlayer.ts`) - Full fetch + decode; buffered `BufferSourceNode`
-3. **AudioWorklet** (`audio/backends/WorkletAudioPlayer.ts`) - Low-latency worklet; SAB play ring (hi-fi), varispeed playback rate, `setPCMCallback` for projectM PCM tap
-4. **WASM engine** (`audio/backends/Sdl3AudioPlayer.ts`, mode `sdl`) - C++ PCM engine in shared WASM memory, played by `sdl-engine` AudioWorklet into the shared graph
+through selectors (`player/selectors.ts`) and call `useActions()`. `Player.tsx` does not choose the backend.
+Both take `load({ url, size } | { blob, name }, { signal, key, expectedDuration, startAt })` and `preload`:
+1. **Engine** (`audio/engine/EngineBackend.ts`, mode `engine`) - Default. The main thread only sends control.
+   The engine worker reads (one streaming GET from the start frame, or `Blob` slices), decodes FLAC in WASM,
+   converts to the context rate with the windowed sinc and writes a deck ring; other formats are decoded by
+   `decodeAudioData` and their PCM goes into the same ring. The `engine-processor` worklet mixes two decks in
+   WASM: sample-exact gapless across rate / channel changes, equal-power crossfade, sinc varispeed (1× bit-exact)
+2. **Native streaming** (`audio/backends/NativeStreamingBackend.ts`, mode `native`) - one `<audio>` per track
+   (range requests) → `MediaElementSource` into the same graph; URLs only. Listening rooms play here
+
+Saved pre-#294 modes (`streaming`, `web-audio`, `worklet`, `sdl`) migrate to `engine` (`normalizeOutputMode`).
 
 See `docs/AUDIO_BACKENDS.md` for selection guidance.
 
-Switching backends recreates the player instance and resets audio state.
+Switching outputs reloads the current track at `clock.now()` on the new output.
 
-### WASM Memory Management (CRITICAL)
-The WASM engine requires careful memory handling:
-
-```typescript
-// WASM engine: allocate PCM, then write through a view of current shared memory
-const ptr = module._create_audio_buffer(length);
-const floatIndex = ptr / 4;
-module.HEAPF32.set(interleaved, floatIndex);
-```
-
-**WARNING**: Emscripten builds with `PTHREADS` expose memory differently (`wasmMemory.buffer` vs `HEAPU8.buffer`). `heapF32()` re-reads the view after grow. Heap is capped at 512 MiB (`MAXIMUM_MEMORY`).
+### WASM memory
+`public/dsp-chain.wasm` is one module with one instance per role (speaker chain, engine mixer, each worker
+converter, main-thread analysis). Its memory is fixed at 6 MiB with growth off, so views over it never go
+stale; only `configure_stretch` (worklet constructor) allocates. PCM never lives in WASM memory beyond a
+render quantum: the rings are JS `SharedArrayBuffer`s (or transferred chunks).
 
 ### Cross-Origin Isolation Requirements
-The application requires specific headers for AudioWorklet and SharedArrayBuffer:
+The application sends these headers so SharedArrayBuffer is available:
 
 ```
 Cross-Origin-Opener-Policy: same-origin
@@ -254,7 +253,7 @@ Cross-Origin-Embedder-Policy: require-corp
 - **Development**: Webpack dev server adds these automatically (`webpack.config.js` devServer.headers)
 - **Production**: Must be configured on hosting server (see `netlify.toml`/`vercel.json`)
 
-Without these headers, SharedArrayBuffer is unavailable and the `sdl` mode reports `playable: false` and rejects loads. There is no ScriptProcessor fallback; other AudioWorklet paths can use message transport.
+Without them the engine still plays: its deck rings travel as transferred chunks over a worker ↔ processor `MessagePort`, and the analysis tap is off. The engine needs AudioWorklet and module workers; without them its loads reject (there is no fallback engine and no ScriptProcessor). Native streaming needs neither.
 
 ### WebGPU Visualizer
 - Three modes: `'flat'` (waveform), `'3D'` (rotating cube with screen), `'gui'` (ShaderGUI hardware panel)
@@ -308,21 +307,23 @@ api/songApi (apiFetch + resolveTrackUrl) → absolute https:// URL from storage.
     ↓
 PlaybackEngine.load(track) — token, abort, one active path
     ↓
-createAudioBackend(mode) — streaming (default) | web-audio | worklet | sdl
+createAudioBackend(mode) — engine (default) | native
     ↓
-AudioContextManager (EQ, analyser, volume)
+AudioContextManager → dsp-chain (ReplayGain, pitch hold, EQ, limiter, volume)
     ↓
 AnalyserNode → VisualizerShell (required WebGPU session or fatal panel / projectM)
     ↓
 AudioDestination → Speakers
 ```
 
-Buffered backends: `fetch(url) → decode → AudioBuffer`. Streaming: `<audio src>` + range requests (no full download).
+Engine: worker streaming GET / Blob reads → FLAC decode → sinc → deck ring → mixer worklet (other formats: `decodeAudioData` PCM → the same ring). Native: `<audio src>` + range requests.
 
 ## Testing Instructions
 
 ```bash
 npm run test:decoder   # libflac decode unit test
+npm run test:streaming # Vitest browser suite: engine gapless / crossfade / blocked main thread / 96k / 5.1 / 7.1
+npm run test:native    # host C++ tests: limiter, mixer, sinc converter
 npm run test:e2e       # Playwright smoke tests
 npm run test:visualizer # renderer selection + WAVEFORM_LAYOUT parity + debug modes
 npm run test:gpu-chores # min/max + RMS goldens + dispatcher break-even / kill switch
@@ -331,11 +332,11 @@ npm audit --audit-level=high   # CI also runs this (warn-only); see Dependency a
 ```
 
 Manual testing checklist:
-1. Load a track from the library (streaming default — instant start)
+1. Load a track from the library (Engine default — starts while it downloads)
 2. Test play/pause/seek controls
 3. Verify WebGPU visualization responds to audio
-4. Switch between all four audio backends
-5. Test EQ panel and crossfade toggle (streaming mode)
+4. Switch between the Engine and Native streaming outputs
+5. Test EQ panel, gapless and crossfade (Engine)
 6. Test offline track download / evict
 7. Test playlist loading from `/api/songs`
 8. Verify 3D mode interaction (drag to rotate, click to play/pause)
@@ -348,7 +349,7 @@ Manual testing checklist:
 15. Test queue drag-to-reorder functionality
 16. Test keyboard shortcuts: Space (play/pause), Arrows (seek/volume), N/P (next/prev), Q (queue), S (pile), Ctrl+K (search)
 17. **projectM** (if WASM built): toggle Milkdrop / Split aesthetic; verify fallback when WASM missing
-18. **Local drag-drop**: Drop a FLAC/WAV onto the player (buffered mode) and confirm MetadataPanel shows title/artist/format
+18. **Local drag-drop**: Drop a FLAC/WAV onto the player (Engine) and confirm MetadataPanel shows title/artist/format
 
 ## Dependency audit
 
@@ -385,7 +386,7 @@ The FastAPI backend already adds `CORSMiddleware` with `allow_origins=["*"]`.
 - Client-side application with optional backend
 
 ### HTTPS Requirement
-Due to SharedArrayBuffer usage, the app must be served over HTTPS (except localhost).
+AudioWorklet, workers and SharedArrayBuffer need a secure context, so the app must be served over HTTPS (except localhost).
 
 ### Deployment Credentials
 `scripts/deploy.py` reads `DEPLOY_TOKEN` from the environment only (`export DEPLOY_TOKEN="..."`) and fails
@@ -394,10 +395,10 @@ password, superseded by `scripts/deploy.py`'s bundle-upload flow) has been remov
 
 ## Known Issues & Limitations
 
-1. **Streaming vs buffered**: Streaming requires URL + CORS + Accept-Ranges; cannot load raw ArrayBuffers. Crossfade is streaming-only.
-2. **Test coverage**: Vitest unit tests (`queueUtils`, `audioDecoder`, `rendererSelection`) + Playwright smoke suite + a real decode→playback→analyser integration harness (`tests/browser/audioPipeline.test.ts`, shipped via [#196](https://github.com/ford442/flac_player/issues/196))
-3. **WASM Build**: `scripts/build-wasm.sh` builds the SDL-free playback engine; also `bash src/sdl/build.sh`; `npm run verify:wasm` checks artifact freshness in CI
-4. **Memory Constraints**: WASM heap grows from a 64 MiB floor up to **512 MiB** (`MAXIMUM_MEMORY`). Large files use the play ring, not a full-buffer vector.
+1. **Native streaming** plays URLs only (no local files, no crossfade); the engine plays both and needs CORS + range support for seeks.
+2. **Test coverage**: Vitest unit tests (`queueUtils`, `playbackEngine`, `rendererSelection`) + Playwright smoke suite + a real decode→playback→analyser integration harness (`tests/browser/audioPipeline.test.ts`, shipped via [#196](https://github.com/ford442/flac_player/issues/196))
+3. **WASM Build**: `scripts/build-dsp-wasm.sh` (`npm run build:wasm`) builds `public/dsp-chain.wasm`; `npm run verify:wasm` checks artifact freshness in CI
+4. **Memory Constraints**: `dsp-chain.wasm` memory is a fixed 6 MiB. Each deck ring holds 16 s (capped at 16 MiB); FLAC never takes a whole-file path.
 5. **Shader-to-CSS layout**: Knob/LED UVs live in `src/visuals/waveformContract.ts`. Changing CSS layout requires updating that contract once (both GPU shaders inject it).
 
 ## Commit & PR Conventions
@@ -414,7 +415,7 @@ password, superseded by `scripts/deploy.py`'s bundle-upload flow) has been remov
 1. **Setup**: `npm install` and `pip install -r server/requirements.txt`
 2. **Data directories**: `server/data/` is created on first run (`DATA_DIR` overrides)
 3. **Backend** (optional): `cd server && python app.py` (port 7860 by default)
-4. **WASM Build** (if modifying C++): `npm run build:wasm`, commit `public/sdl-audio.*` and `public/wasm-source.sha256`
+4. **WASM Build** (if modifying C++): `npm run build:wasm`, commit `public/dsp-chain.*` and `public/dsp-source.sha256`
 5. **Development**: `npm start` — opens at http://localhost:3000 with hot reload
 6. **Lint**: `npm run lint -- --max-warnings 0` — CI enforces zero warnings; `npm run typecheck` and `npm run test:unit` must pass too
 7. **Build**: `npm run build` — outputs production bundle to `dist/`
@@ -424,9 +425,9 @@ password, superseded by `scripts/deploy.py`'s bundle-upload flow) has been remov
 
 Key module dependencies:
 - `Player.tsx` → `player/*` (engine, store, persistence), `usePlayerActions`, `useLibraryState`, `useListeningRoomBridge`, `VisualizerShell`, `PlayerFallbackView`, `EmbedPlayerView`
-- `player/PlaybackEngine.ts` → `audio/createAudioBackend.ts` (via `player/engineDeps.ts`), `api/trackBytes.ts`, `api/songApi.ts`
+- `player/PlaybackEngine.ts` → `audio/createAudioBackend.ts` (via `player/engineDeps.ts`), `api/songApi.ts`
 - `ShaderGUI.tsx` → `WebGPUVisualizer`, `useBeatDetection`, `TopScreen`, `BottomScreen`, `Knob`, `Button`, `VolumeSlider`, `Chassis`
-- `WebAudioPlayer.ts` / `WorkletAudioPlayer.ts` / `Sdl3AudioPlayer.ts` → `audio/flacDecoder.ts`
+- `audio/engine/EngineBackend.ts` → `workers/engineWorker.ts`, `worklets/engineProcessor.ts`, `audio/mediaProbe.ts`
 - `visuals/webgpuVisualizer.ts` → `visuals/math.ts`, `waveform.ts`
 - `server/app.py` → `server/data/songs/index.json` (runtime)
 
@@ -442,7 +443,7 @@ Key module dependencies:
 - **Required**: Chrome 90+, Firefox 88+, Safari 14+, Edge 90+
 - **WebGPU**: Chrome 113+, Edge 113+ (optional - visualization falls back gracefully)
 - **Web Audio API**: All modern browsers
-- **SharedArrayBuffer**: Requires cross-origin isolation headers
+- **SharedArrayBuffer**: Requires cross-origin isolation headers (optional: the engine falls back to MessagePort chunks)
 
 ## Cursor Cloud specific instructions
 
@@ -454,5 +455,5 @@ Dependencies (npm + pip) are installed automatically by the startup update scrip
 - **Python console scripts install to `~/.local/bin`** (not on PATH). Run the backend from `server/` with `python3 app.py` or `python3 -m uvicorn app:app --host 0.0.0.0 --port 7860`.
 - **Playwright browsers are not part of `npm install`.** For `npm run test:e2e`, first run `npx playwright install chromium` (add `--with-deps` for system libs).
 - **WebGPU may be unavailable in headless Chrome**, so ShaderGUI shows the expected WebGPU fatal panel and does not start WebGL2/Canvas2D. Audio playback tests still work because the failure is isolated to the visualizer slot.
-- **WASM builds need Emscripten/emsdk, which is NOT installed.** Prebuilt `public/sdl-audio.*` is committed, so `npm start`, `npm run build`, and all default (streaming) playback work without emsdk. Only `npm run build:wasm*` / `build:projectm` require the toolchain, and it must be the version in `scripts/emsdk-version` (`scripts/emsdk-env.sh` errors on any other emcc; `WASM_ALLOW_EMSDK_MISMATCH=1` for throwaway builds only).
+- **WASM builds need Emscripten/emsdk, which is NOT installed.** Prebuilt `public/dsp-chain.*` is committed, so `npm start`, `npm run build`, and all playback work without emsdk. Only `npm run build:wasm*` / `build:projectm` require the toolchain, and it must be the version in `scripts/emsdk-version` (`scripts/emsdk-env.sh` errors on any other emcc; `WASM_ALLOW_EMSDK_MISMATCH=1` for throwaway builds only).
 - `npm start` uses `--open`; there is no desktop browser auto-launch in the VM, but the dev server still serves on `http://localhost:3000`.

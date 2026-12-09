@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { mockLibraryApi, stubWasmBackendImports } from './helpers/playwrightApi';
+import { mockLibraryApi } from './helpers/playwrightApi';
 import { captureAnalysers, positionSeconds, readPeak, seekSlider } from './helpers/playerPage';
 
 /**
@@ -25,8 +25,8 @@ const TONE_TRACKS = [
 ];
 
 /**
- * Serve the fixture with Range support, so the hi-fi streaming path (which
- * probes for Accept-Ranges) can be exercised as well as buffered decode.
+ * Serve the fixture with Range support, so the engine's streaming path (which
+ * reads ranges) can be exercised as well as native streaming.
  */
 async function serveToneFixture(page: Page): Promise<void> {
   const audio = await readFile(TONE_FIXTURE);
@@ -64,22 +64,18 @@ async function serveToneFixture(page: Page): Promise<void> {
 }
 
 /**
- * Switch output backend via the settings tab.
- *
- * Position assertions use `worklet`: it derives currentTime from decoded
- * frames, whereas the default `streaming` backend drives an HTMLAudioElement,
- * which does not advance in headless Chromium without an audio output device.
+ * Switch output via the settings tab. The default is the engine (#294), whose clock comes
+ * from rendered frames; `native` drives an HTMLAudioElement.
  */
-async function selectBackend(page: Page, mode: string): Promise<void> {
+async function selectBackend(page: Page, mode: 'engine' | 'native'): Promise<void> {
   await page.getByRole('button', { name: '⚙️ Settings' }).click();
-  const backendSelect = page.locator('select').filter({ has: page.locator('option[value="worklet"]') }).first();
+  const backendSelect = page.locator('select').filter({ has: page.locator('option[value="engine"]') }).first();
   await backendSelect.selectOption(mode);
   await page.getByRole('button', { name: '📚 Library' }).click();
 }
 
 async function openPlayerWithTone(page: Page): Promise<void> {
   await captureAnalysers(page);
-  await stubWasmBackendImports(page);
   await mockLibraryApi(page, TONE_TRACKS);
   await serveToneFixture(page);
   await page.goto('/');
@@ -110,7 +106,6 @@ test.describe('FLAC decode → playback → analyser', () => {
 
   test('playback position advances while the fixture plays', async ({ page }) => {
     await openPlayerWithTone(page);
-    await selectBackend(page, 'worklet');
     await playTone(page);
 
     await expect.poll(() => positionSeconds(page), {
@@ -121,7 +116,6 @@ test.describe('FLAC decode → playback → analyser', () => {
 
   test('seek moves the playback position within tolerance', async ({ page }) => {
     await openPlayerWithTone(page);
-    await selectBackend(page, 'worklet');
     await playTone(page);
 
     // Wait for duration to be known before seeking.
@@ -145,14 +139,14 @@ test.describe('FLAC decode → playback → analyser', () => {
     expect(position).toBeLessThanOrEqual(5);
   });
 
-  test('worklet backend decodes the fixture and feeds the analyser', async ({ page }) => {
+  test('native streaming output feeds the analyser', async ({ page }) => {
     await openPlayerWithTone(page);
 
-    await selectBackend(page, 'worklet');
+    await selectBackend(page, 'native');
     await playTone(page);
 
     await expect.poll(() => readPeak(page), {
-      message: 'worklet path never fed the analyser',
+      message: 'native path never fed the analyser',
       timeout: 20000,
     }).toBeGreaterThan(0);
   });

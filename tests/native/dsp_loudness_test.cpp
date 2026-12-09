@@ -1,11 +1,11 @@
-// src/sdl/dsp_loudness.h: BS.1770-4 K-weighting, channel weights and the
+// src/engine/dsp_loudness.h: BS.1770-4 K-weighting, channel weights and the
 // momentary / short-term windows. Cross-checked against libebur128 1.2.6 while
 // it was written (equal to < 1e-7 LU at every 100 ms boundary, 1-6 ch,
 // 11.025-192 kHz); these cases pin the standard's own numbers so the test needs
 // no third-party code. tests/dspChainWasm.test.ts runs the shipped module.
 #include <cmath>
 #include <vector>
-#include "../../src/sdl/dsp_loudness.h"
+#include "../../src/engine/dsp_loudness.h"
 #include "native_test.h"
 
 static std::vector<float> sine(int channels, int sampleRate, double seconds, double peakDb,

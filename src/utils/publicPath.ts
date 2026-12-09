@@ -15,7 +15,7 @@ export function normalizePublicPath(raw: string | undefined | null): string {
 
 export const PUBLIC_PATH = normalizePublicPath(process.env.PUBLIC_PATH);
 
-/** URL path of a file shipped next to index.html (e.g. "sdl-audio.js"). */
+/** URL path of a file shipped next to index.html (e.g. "dsp-chain.wasm"). */
 export function assetUrl(path: string, base: string = PUBLIC_PATH): string {
   return base + path.replace(/^\/+/, '');
 }

@@ -1,11 +1,12 @@
 /**
  * In-app projectM host registry + PCM routing.
  *
- * External embed/popup transport (postMessage / BroadcastChannel) remains available
- * via sendProjectMPCM / startProjectMBridge. When an in-app ProjectMEngine is
- * registered, PCM is fed there first — no duplicate decode.
+ * PCM comes from one place for every output: {@link createProjectMPCMFeed} reads the
+ * post-DSP analysis ring. When an in-app ProjectMEngine is registered it gets the PCM;
+ * otherwise external embed / popup hosts do (postMessage / BroadcastChannel).
  */
 import { debug } from './debug';
+import { getAnalysisTap, type AnalysisRingCursor, type AnalysisRingReader } from '../audio/analysisRing';
 
 export interface InAppProjectMHost {
   addPCM(buffer: Float32Array, channels: number): void;
@@ -91,78 +92,52 @@ export function sendProjectMPCM(float32Array: Float32Array, channels = 1, sample
 
 (window as unknown as Record<string, unknown>)['__projectM_sendPCM'] = sendProjectMPCM;
 
-export function startProjectMBridge(analyser: AnalyserNode): () => void {
-  const hasParent = !!(window.opener || (window.parent && window.parent !== window));
-  const hasInApp = !!inAppHost;
+/** Most frames handed to projectM per animation frame (the newest; older ones are stale). */
+const FEED_MAX_FRAMES = 2048;
 
-  let channel: BroadcastChannel | null = null;
-  try {
-    channel = new BroadcastChannel('projectm-audio');
-  } catch (err) {
-    debug.log('[projectMBridge] BroadcastChannel not available:', err);
-  }
+/**
+ * projectM PCM for every output (#294): the post-DSP analysis ring the dsp-chain worklet
+ * writes (readSince on each animation frame, so nothing is sent twice), or — without
+ * cross-origin isolation or with the Web Audio DSP fallback — the analyser's time-domain
+ * data. No backend callback: the feed does not change with the output.
+ */
+export function createProjectMPCMFeed(getAnalyser: () => AnalyserNode | null = () => null): () => void {
+  if (typeof requestAnimationFrame !== 'function') return () => {};
+  let reader: AnalysisRingReader | null = null;
+  let cursor: AnalysisRingCursor | null = null;
+  let scratch: Float32Array | undefined;
+  let timeDomain: Float32Array<ArrayBuffer> | null = null;
+  let rafId = 0;
 
-  if (!hasParent && !channel && !hasInApp) {
-    return () => {};
-  }
-
-  const buf = new Float32Array(analyser.fftSize);
-  let rafId: number | undefined;
-
-  const send = () => {
-    analyser.getFloatTimeDomainData(buf);
-    const slice = buf.slice();
-    feedInAppProjectMPCM(slice, 1);
-    if (!inAppHost) {
-      try {
-        const opener = window.opener as Window | null;
-        if (opener) {
-          opener.postMessage({ type: 'pcm', buffer: slice, channels: 1 }, '*');
-        } else if (window.parent && window.parent !== window) {
-          window.parent.postMessage({ type: 'pcm', buffer: slice, channels: 1 }, '*');
-        }
-      } catch (ex) {
-        debug.log('[projectMBridge] postMessage failed (non-fatal):', ex);
+  const tick = () => {
+    rafId = requestAnimationFrame(tick);
+    const tap = getAnalysisTap();
+    if (tap) {
+      if (tap.reader !== reader) {
+        reader = tap.reader;
+        cursor = null;
       }
-      if (channel) {
-        try {
-          channel.postMessage({ type: 'pcm', buffer: slice, channels: 1 });
-        } catch (ex) {
-          debug.log('[projectMBridge] BroadcastChannel.postMessage failed (non-fatal):', ex);
-        }
-      }
+      const read = reader.readSince(cursor, scratch);
+      if (!read) return;
+      cursor = read.next;
+      // Keep the whole buffer readSince filled, so the next read reuses it.
+      if (read.pcm.buffer !== scratch?.buffer) scratch = new Float32Array(read.pcm.buffer);
+      if (read.frames === 0 || read.channels === 0) return;
+      const frames = Math.min(read.frames, FEED_MAX_FRAMES);
+      // A copy: projectM hosts may keep what they are given; `scratch` is reused.
+      const pcm = read.pcm.slice((read.frames - frames) * read.channels);
+      sendProjectMPCM(pcm, read.channels, read.sampleRate);
+      return;
     }
-    rafId = requestAnimationFrame(send);
+    const analyser = getAnalyser();
+    if (!analyser) return;
+    if (!timeDomain || timeDomain.length !== analyser.fftSize) timeDomain = new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(timeDomain);
+    sendProjectMPCM(timeDomain.slice(), 1, analyser.context.sampleRate);
   };
-
-  rafId = requestAnimationFrame(send);
-
+  rafId = requestAnimationFrame(tick);
   return () => {
-    if (rafId !== undefined) cancelAnimationFrame(rafId);
-    if (channel) {
-      channel.close();
-      channel = null;
-    }
+    cancelAnimationFrame(rafId);
+    closeProjectMBridgeChannel();
   };
-}
-
-/** Preferred PCM wiring for Player — worklet tap or analyser bridge. */
-export function createProjectMPCMFeed(
-  player: {
-    setPCMCallback?: (
-      cb?: (buffer: Float32Array, channels: number, sampleRate: number) => void
-    ) => void;
-    getAnalyser(): AnalyserNode | null;
-  }
-): () => void {
-  const setPCMCallback = player.setPCMCallback?.bind(player);
-  if (setPCMCallback) {
-    setPCMCallback((buffer, channels, sampleRate) => sendProjectMPCM(buffer, channels, sampleRate));
-    return () => {
-      setPCMCallback(undefined);
-      closeProjectMBridgeChannel();
-    };
-  }
-  const analyser = player.getAnalyser();
-  return analyser ? startProjectMBridge(analyser) : () => {};
 }

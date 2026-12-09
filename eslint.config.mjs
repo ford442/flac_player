@@ -19,7 +19,6 @@ export default tseslint.config(
       'dist/**',
       'dist-embed/**',
       'public/**',
-      'src/sdl/build/**',
       'emsdk/**',
       '.build/**',
       'server/**',

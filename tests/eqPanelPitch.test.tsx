@@ -17,7 +17,7 @@ function outputControls(pitch: PitchHoldInfo): AudioOutputControls {
   } as unknown as AudioOutputInfo;
   return {
     deviceId: '', deviceLabel: '', sinkSupported: false, pickerSupported: false, devices: [],
-    onSelectOutputDevice: async () => {}, info, externalPlayback: false,
+    onSelectOutputDevice: async () => {}, info,
   };
 }
 

@@ -3,7 +3,7 @@ import { AudioContextManager } from '../../src/audio/AudioContextManager';
 import { DspChainNode } from '../../src/audio/DspChainNode';
 import { EQChain } from '../../src/audio/EQChain';
 
-// A/B: the dsp-chain worklet (dsp_chain.h in WASM — the code SDL runs) against
+// A/B: the dsp-chain worklet (dsp_chain.h in WASM — the code both outputs play through) against
 // the BiquadFilterNode fallback, on steady tones. Documented epsilon:
 // docs/AUDIO_BACKENDS.md "Speaker DSP".
 const RATE = 48000;
@@ -76,8 +76,8 @@ describe('AudioContextManager speaker DSP', () => {
 
 // #283: graph sources play varispeed; the dsp-chain worklet transposes by 1/rate.
 // A 1 kHz buffer played at 1.25x is a 1250 Hz tone at the chain input: held, the
-// chain outputs 1 kHz; varispeed, 1250 Hz passes. The flac worklet and the SDL
-// engine feed this same node, so this is their pitch hold too.
+// chain outputs 1 kHz; varispeed, 1250 Hz passes. Both outputs
+// feed this same node, so this is their pitch hold too.
 describe('dsp-chain pitch hold (dsp_stretch.h in the worklet)', () => {
   /** Least-squares amplitude of `freq` over [from, to) of channel 0. */
   function toneAmplitude(data: Float32Array, freq: number, from: number, to: number): number {

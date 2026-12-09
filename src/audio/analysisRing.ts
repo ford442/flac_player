@@ -13,9 +13,9 @@
  *   [5..7]          reserved
  *
  * Writer: the `dsp-chain` AudioWorklet (dspChainProcessor.js, into a
- * SharedArrayBuffer from {@link createAnalysisRingBuffer}). Every backend's PCM
- * passes through it, the `sdl` engine's included (#268), so one ring carries
- * what the user hears. The ring is broadcast: readers never
+ * SharedArrayBuffer from {@link createAnalysisRingBuffer}). Every output's PCM
+ * passes through it, so one ring carries what the user hears (meters and the
+ * projectM feed read it). The ring is broadcast: readers never
  * consume, they snapshot the newest frames ({@link AnalysisRingReader.readLatest})
  * or follow a cursor ({@link AnalysisRingReader.readSince}, for meters that must
  * see every frame), and detect torn copies by re-checking writePos / generation

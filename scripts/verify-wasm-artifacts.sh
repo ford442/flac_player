@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # Fail when WASM sources (or the pinned emsdk in scripts/emsdk-version) changed
-# but committed artifacts / source hashes are stale. Four graphs:
-#   SDL3 playback  public/sdl-audio.*            wasm-source.sha256
-#   SpeexDSP       public/speex-resampler.*      resampler-source.sha256
-#   DSP chain      public/dsp-chain.*            dsp-source.sha256
-#   projectM host  public/projectm/projectm-host.*  projectm/projectm-source.sha256
+# but committed artifacts / source hashes are stale. Two graphs:
+#   DSP chain + engine  public/dsp-chain.*            dsp-source.sha256
+#   projectM host       public/projectm/projectm-host.*  projectm/projectm-source.sha256
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,8 +10,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 PUBLIC="$PROJECT_ROOT/public"
 
 # Byte sizes below catch an empty/truncated/LFS-pointer .wasm that a hash match can't
-# (the hash covers sources, not the committed binary). SDL is intentionally small
-# now that its engine no longer links SDL or the main-thread audio shim.
+# (the hash covers sources, not the committed binary).
 min_bytes() {
   local artifact="$1" min="$2" size
   size="$(wc -c < "$artifact" | tr -d '[:space:]')"
@@ -51,14 +48,8 @@ check() {
   fi
 }
 
-check "SDL" wasm-source-hash.sh "$PUBLIC/wasm-source.sha256" "npm run build:wasm" \
-  "$PUBLIC/sdl-audio.js" "$PUBLIC/sdl-audio.wasm"
-
-check "Resampler" resampler-source-hash.sh "$PUBLIC/resampler-source.sha256" "npm run build:wasm:resampler" \
-  "$PUBLIC/speex-resampler.js" "$PUBLIC/speex-resampler.wasm"
-
-# Only dsp-chain.wasm compiles src/sdl/dsp_chain.h (+ dsp_stretch.h, dsp_loudness.h, dsp_fft.h);
-# the `sdl` engine plays into the dsp-chain worklet since #268. Its hash also covers the
+# Only dsp-chain.wasm compiles src/engine/dsp_chain.h (+ dsp_stretch.h, dsp_loudness.h, dsp_fft.h)
+# and the engine's mixer / converter (engine_mixer.h, dsp_sinc.h). Its hash also covers the
 # pinned Signalsmith tarballs (scripts/dsp-third-party.sh).
 check "DSP chain" dsp-source-hash.sh "$PUBLIC/dsp-source.sha256" "npm run build:wasm:dsp" \
   "$PUBLIC/dsp-chain.js" "$PUBLIC/dsp-chain.wasm"
@@ -70,10 +61,6 @@ if [ -f "$PUBLIC/projectm/projectm-host.wasm" ]; then
     "$PUBLIC/projectm/projectm-host.js" "$PUBLIC/projectm/projectm-host.wasm"
 fi
 
-min_bytes "$PUBLIC/sdl-audio.wasm" 20000
-min_bytes "$PUBLIC/sdl-audio.js" 20000
-min_bytes "$PUBLIC/speex-resampler.wasm" 10000
-min_bytes "$PUBLIC/speex-resampler.js" 2000
 min_bytes "$PUBLIC/dsp-chain.wasm" 10000
 min_bytes "$PUBLIC/dsp-chain.js" 3000
 if [ -f "$PUBLIC/projectm/projectm-host.wasm" ]; then

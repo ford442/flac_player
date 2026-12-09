@@ -91,16 +91,11 @@ export const PlayerFallbackSettingsTab: React.FC<PlayerFallbackSettingsTabProps>
             </div>
           )}
           <p className="text-xs text-gray-400">
-            FLAC files ≥32 MB auto-stream via WASM decoder (bounded memory).
-            Smaller FLAC uses buffered decode. Non-FLAC URLs use native browser streaming.
-            Crossfade works in native streaming only.
+            Engine: every track is decoded and resampled in a worker and played by a two-deck
+            mixer — FLAC streams as it downloads, gapless (sample-exact) and crossfades work for
+            every format, local files included. Native streaming plays remote files through the
+            browser&apos;s own &lt;audio&gt; element. Listening rooms always use native streaming.
           </p>
-          {outputMode === 'sdl' && (
-            <p className="text-xs text-amber-300/90">
-              The WASM engine is experimental and needs cross-origin isolation (COOP/COEP headers).
-              It plays through the shared AudioWorklet and audio graph.
-            </p>
-          )}
         </div>
         <div className="bg-white/5 rounded-xl p-5 border border-white/10 space-y-3">
           <span className="text-xs font-semibold uppercase tracking-wider text-gray-400">Visualizer</span>

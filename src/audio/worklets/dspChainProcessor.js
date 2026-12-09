@@ -1,9 +1,9 @@
 // @ts-check
 /* global sampleRate */
-// AudioWorkletProcessor running the speaker DSP chain from src/sdl/dsp_chain.h
+// AudioWorkletProcessor running the speaker DSP chain from src/engine/dsp_chain.h
 // (ReplayGain + pre-amp -> pitch hold -> EQ -> true-peak limiter -> volume) compiled to public/dsp-chain.wasm by
-// scripts/build-dsp-wasm.sh, for every backend: the `sdl` engine's worklet
-// feeds this graph too (#268). Static same-origin module (no blob
+// scripts/build-dsp-wasm.sh, for every output: the engine worklet and native
+// `<audio>` both feed this graph. Static same-origin module (no blob
 // URL). Message types live in dspChainMessages.ts.
 //
 // The module is STANDALONE_WASM with no imports: it is instantiated
