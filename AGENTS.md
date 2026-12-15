@@ -238,9 +238,19 @@ Switching outputs reloads the current track at `clock.now()` on the new output.
 
 ### WASM memory
 `public/dsp-chain.wasm` is one module with one instance per role (speaker chain, engine mixer, each worker
-converter, main-thread analysis). Its memory is fixed at 6 MiB with growth off, so views over it never go
+converter, main-thread analysis, the track analysis worker's loudness meter). Its memory is fixed at 6 MiB with growth off, so views over it never go
 stale; only `configure_stretch` (worklet constructor) allocates. PCM never lives in WASM memory beyond a
 render quantum: the rings are JS `SharedArrayBuffer`s (or transferred chunks).
+
+### Track analysis (#295)
+`analysis/analysisScheduler.ts` (main thread, loaded as the `track-analysis` chunk 5 s after the player mounts)
+plans jobs from the catalog and feeds `workers/trackAnalysisWorker.ts` one at a time: a tags pass (ranged head
+reads through `probeMedia`) for every library row, a full pass (one decode: duration, BS.1770-4 integrated
+loudness, LRA, true peak via `dsp-chain.wasm` `program_*`, scrubber waveform) for folder, cached and played
+tracks, and for everything after "Analyze whole library" in Settings. Results live in the catalog's
+`analysis` / `analysisData` tables and are merged into rows by `catalog/trackAnalysis.ts` (host fields win;
+ReplayGain 2.0 gains are derived only when neither the host nor the file has ReplayGain). The worker holds while
+a track loads and after an engine underrun, and keeps to half a core while one plays. See CLAUDE.md.
 
 ### Cross-Origin Isolation Requirements
 The application sends these headers so SharedArrayBuffer is available:
