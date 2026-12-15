@@ -178,7 +178,8 @@ controls are ARIA sliders (`utils/sliderKeys.ts`). `eslint-plugin-jsx-a11y` runs
 ## Library catalog (IndexedDB, phase 1)
 
 - One Dexie database `flac_player` (`src/catalog/db.ts`): `tracks`, `albums`, `artists`, `artwork`,
-  `sources`, `scanState`, `playlists`, `state` (the saved queue lives at `state.queue`).
+  `sources`, `scanState`, `playlists`, `state` (the saved queue lives at `state.queue`); version 2 adds
+  `analysis` and `analysisData` (track analysis, kept apart so a sync never overwrites them).
   Schema changes are a new `db.version(n)` with an upgrade — never edit an existing version.
 - The catalog is the offline source of truth for the library view; `trackCache` stays the audio store.
   Remote rows are `source: 'library'`; host-trashed rows stay with `trashed: true` and are hidden.
@@ -194,6 +195,34 @@ controls are ARIA sliders (`utils/sliderKeys.ts`). `eslint-plugin-jsx-a11y` runs
   `{ url }` source; native streaming refuses local tracks (`PlaybackEngine` switches to the engine). Both library layouts are windowed (`components/library/useWindowedRows.ts`); no paging.
 - Tests get a fresh `fake-indexeddb` factory per test (`tests/setup.ts`); pass a `CatalogDb` on its own
   `IDBFactory` where a test needs isolation.
+
+## Track analysis (#295)
+
+```
+Player (5 s after mount) → import('analysis/instance') → TrackAnalysisScheduler (main thread)
+  plans from IndexedDB (rows without a current analysis), one job at a time, results in batches
+  → workers/trackAnalysisWorker.ts
+      tags:  probeMedia + readProbeMetadata (ranged head reads) | parseBlob for folder files
+      full:  offline cache / File / streamBody(priority low) → FLAC (wasm-audio-decoders) or WAVE
+             → ProgramMeter (dsp-chain.wasm program_*: BS.1770-4 integrated, EBU 3342 LRA, true peak)
+             + WaveformCollector (min/max pairs → Int8, gpu-chores pyramid on read)
+  → catalog `analysis` (small, merged into rows) + `analysisData` (waveform, gating histogram) + `artwork` (SHA-256)
+```
+
+- Order: full pass for folder and cached tracks (no network), tags pass for every other library row, full
+  pass for played rows, then (Settings → "Analyze whole library") the rest. Resumable: the queue is derived
+  from the tables, valid while `ANALYZER_VERSION` (`analysis/protocol.ts`) and the file signature
+  (`analysisSignature`: url + size, or folder size + mtime) hold. Bump the version when results change.
+- Playback first: `hold` while the transport is `loading` or for 30 s after an engine underrun, `background`
+  (half a core, ≤ 4× real time, so a download stays near CD-FLAC 4× ≈ 5.6 Mbit/s) while playing; the current track is never analysed while it is current.
+- Merge (`catalog/trackAnalysis.ts`, `applyAnalysis`): analysis fills only fields the host / scan left empty;
+  a title equal to the file name is replaced by the tag title. ReplayGain: host > file tags > derived
+  ReplayGain 2.0 (−18 LUFS). Album gain merges the tracks' gating histograms (`refreshAlbumGains`), only when
+  every track of the album has a full pass. The library view, the aggregates and playback all see merged rows.
+- `dsp_loudness.h` `DspLoudnessProgram` matches libebur128 1.2.6 (exact mode) to < 1e-4 LU integrated and
+  < 0.01 LU LRA; `tests/native/dsp_loudness_test.cpp` pins the EBU Tech 3341 / 3342 cases.
+- The scrubber falls back to the stored waveform (`useStoredWaveform`) when the output has no decoded PCM.
+- `?analysis=off` disables it. Results are never written back to the host.
 
 ## Debug logging
 
@@ -231,7 +260,8 @@ Flags come from named profiles in `scripts/wasm-flags.sh` (`standalone-dsp`, `pr
 library gets a profile there, never an inline `em++` line. Both are built with the emsdk in
 `scripts/emsdk-version` (the build refuses any other emcc; if `$EMSDK` points at another release,
 `export EMSDK=$PWD/emsdk`). Only `dsp-chain` compiles `src/engine/dsp_chain.h`: one module, one
-instance per role (speaker chain, engine mixer, engine worker converters, main-thread analysis).
+instance per role (speaker chain, engine mixer, engine worker converters, main-thread analysis, track
+analysis worker).
 Every source hash covers `wasm-flags.sh`, so a flag change rebuilds both. Never merge `public/*.wasm`
 or `*.sha256` textually; rebuild them.
 

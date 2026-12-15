@@ -10,7 +10,7 @@
 // every backend. No pthread; each instance has one calling thread, so the
 // atomics in DspParams are uncontended. An instance has one role: the speaker
 // chain worklet (process, stretch), a main-thread analysis instance
-// (fft_spectrum, loudness_*), the engine processor's mixer (mixer_*) or the
+// (fft_spectrum, loudness_*), the track analysis worker (program_*), the engine processor's mixer (mixer_*) or the
 // engine worker's converters (converter_*). One module keeps dsp_chain.h
 // compiled once; a role's statics are idle in the others.
 
@@ -128,6 +128,52 @@ double loudness_momentary() { return dsp_loudness_momentary(g_loudness); }
 /** Short-term loudness (3 s), LUFS; NaN until 3 s arrived, -Infinity for silence. */
 EMSCRIPTEN_KEEPALIVE
 double loudness_short_term() { return dsp_loudness_short_term(g_loudness); }
+
+// Whole-file measurement for the track analysis worker (src/analysis/programMeter.ts):
+// gated integrated loudness, loudness range, sample and true peak. Its two histograms
+// are 0.12 MiB of static data in every instance; with them the module's static data
+// is ~1.28 MiB (stack pointer at 1408992), which leaves the stretcher's 4.5 MiB heap
+// budget (wasm-flags.sh standalone-dsp) ~0.15 MiB of the fixed 6 MiB.
+static DspLoudnessProgram g_program;
+
+/** Start measuring a file with this interleave and rate. */
+EMSCRIPTEN_KEEPALIVE
+void program_reset(int channels, int sampleRate) { dsp_program_reset(g_program, channels, sampleRate); }
+
+/** Feed the first `numFloats` of scratch (interleaved, read-only). */
+EMSCRIPTEN_KEEPALIVE
+void program_push(int numFloats) {
+    if (numFloats > DSP_WASM_SCRATCH_FLOATS) numFloats = DSP_WASM_SCRATCH_FLOATS;
+    if (numFloats > 0) dsp_program_push(g_program, g_scratch, numFloats);
+}
+
+/** BS.1770-4 gated integrated loudness, LUFS; -Infinity when nothing passes the absolute gate. */
+EMSCRIPTEN_KEEPALIVE
+double program_integrated() { return dsp_program_integrated(g_program); }
+
+/** EBU Tech 3342 loudness range, LU. */
+EMSCRIPTEN_KEEPALIVE
+double program_range() { return dsp_program_range(g_program); }
+
+/** True peak (linear, 4x / 2x oversampled like libebur128). */
+EMSCRIPTEN_KEEPALIVE
+double program_true_peak() { return dsp_program_true_peak(g_program); }
+
+/** Sample peak (linear). */
+EMSCRIPTEN_KEEPALIVE
+double program_sample_peak() { return dsp_program_sample_peak(g_program); }
+
+/** Gating-block histogram: DSP_PROGRAM_BINS bins of DSP_PROGRAM_BIN_LU from DSP_PROGRAM_MIN_LUFS. */
+EMSCRIPTEN_KEEPALIVE
+int program_bins() { return DSP_PROGRAM_BINS; }
+
+/** u32 block count per bin (album loudness merges these across tracks). */
+EMSCRIPTEN_KEEPALIVE
+uint32_t* program_block_counts_ptr() { return g_program.blocks.count; }
+
+/** f64 sum of the blocks' energies per bin. */
+EMSCRIPTEN_KEEPALIVE
+double* program_block_energy_ptr() { return g_program.blocks.energy; }
 
 
 // --- engine mixer (src/engine/engine_mixer.h) -------------------------------------

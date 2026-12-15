@@ -393,6 +393,8 @@ export interface StreamBodyOptions {
   maxResumes?: number;
   /** Called with the response of every connection, e.g. to read its headers. */
   onResponse?: (response: Response) => void;
+  /** Fetch priority hint: background work (track analysis) passes `low`. */
+  priority?: RequestPriority;
 }
 
 const RESUME_BACKOFF_MS = 250;
@@ -438,6 +440,7 @@ export async function* streamBody(
         credentials: 'omit',
         headers: pos > 0 ? { Range: `bytes=${pos}-` } : undefined,
         signal,
+        ...(options.priority ? { priority: options.priority } : {}),
       });
     } catch (err) {
       if (signal?.aborted) throw err;

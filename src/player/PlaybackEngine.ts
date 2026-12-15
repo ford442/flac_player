@@ -1034,6 +1034,12 @@ export class PlaybackEngine {
     return this.backend?.getState() ?? null;
   }
 
+  /** The engine output's underrun counter (the track analysis backs off on it); null for other outputs. */
+  getUnderruns(): number | null {
+    const backend = this.backend as (AudioBackend & { getEngineStats?: () => { underruns: number } }) | null;
+    return backend?.getEngineStats?.().underruns ?? null;
+  }
+
   // ---------------------------------------------------------------------------
   // Clock and status
   // ---------------------------------------------------------------------------

@@ -236,6 +236,7 @@ Broadcast SharedArrayBuffer tap of post-DSP PCM for analysis consumers: written 
 | `catalog/localScan.ts` + `workers/libraryScanWorker.ts` | Folder scan in a worker, incremental by (path, size, mtime); tags only, audio stays on disk |
 | `components/library/useWindowedRows.ts` | Windowing for the library grid and list (only rows near the viewport mount) |
 | `components/OfflineCache.tsx` | Per-track download / evict UI |
+| `analysis/` + `workers/trackAnalysisWorker.ts` | Background track analysis (#295): tags, artwork, exact length, EBU R128 integrated loudness / LRA / true peak, scrubber waveform; catalog tables `analysis` / `analysisData`, merged into rows by `catalog/trackAnalysis.ts` |
 
 Production API: **`https://storage.noahcohn.com`** (`REACT_APP_API_URL`).
 

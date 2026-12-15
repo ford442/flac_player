@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { analysisDisabledByUrl, stopTrackAnalysis } from '../analysis/analysisHandle';
 import { routePath } from '../utils/publicPath';
 import { fetchSong } from '../api/songApi';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
@@ -45,6 +46,9 @@ const getSharedPlaylistId = (): string | null => {
   return pathId ? decodeURIComponent(pathId) : null;
 };
 
+/** Track analysis starts this long after the player mounts. */
+const ANALYSIS_START_DELAY_MS = 5000;
+
 /**
  * App shell. Playback lives in the PlaybackEngine and the player store (#258):
  * Player wires settings, rooms and persistence to the engine and lays out the
@@ -72,6 +76,23 @@ export const Player: React.FC = () => {
       eqGains, playbackRate, preservePitch, gapless: gaplessSettings, replayGain: replayGainSettings,
     });
   }, [engine, eqGains, playbackRate, preservePitch, gaplessSettings, replayGainSettings]);
+
+  // Background track analysis (#295): durations, tags, loudness, waveforms. It waits a
+  // few seconds so the first load has the network to itself; guests have no library.
+  useEffect(() => {
+    if (isRoomGuestRoute || analysisDisabledByUrl()) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void import(/* webpackChunkName: "track-analysis" */ '../analysis/instance')
+        .then(({ startTrackAnalysis }) => { if (!cancelled) startTrackAnalysis(engine); })
+        .catch(() => { /* chunk failed to load: no analysis this session */ });
+    }, ANALYSIS_START_DELAY_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      stopTrackAnalysis();
+    };
+  }, [engine, isRoomGuestRoute]);
 
   // Shared playlists and room guests leave nothing behind in localStorage.
   useEffect(

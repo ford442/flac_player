@@ -18,6 +18,7 @@ export interface TrackTags {
   albumArtist?: string;
   year?: number;
   trackNo?: number;
+  discNo?: number;
   genre?: string;
 }
 
@@ -82,6 +83,7 @@ async function toTrackMetadata(meta: IAudioMetadata): Promise<TrackMetadata> {
       albumArtist: common.albumartist,
       year: common.year,
       trackNo: common.track?.no ?? undefined,
+      discNo: common.disk?.no ?? undefined,
       genre: common.genre?.[0],
     },
     specs: {

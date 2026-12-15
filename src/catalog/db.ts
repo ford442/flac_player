@@ -6,6 +6,9 @@ import Dexie, { type Table } from 'dexie';
 import type { PlaylistTrack } from '../types/library';
 import type { LocalPlaylist } from '../types/playlist';
 import type { TrackSource } from '../types/track';
+import type { AnalysisLevel, AnalysisSpecs, AnalysisTags } from '../analysis/protocol';
+import type { LoudnessHistogram, LoudnessSummary } from '../analysis/loudness';
+import type { ReplayGainTags } from '../utils/replayGain';
 
 export const CATALOG_DB_NAME = 'flac_player';
 
@@ -16,7 +19,13 @@ export interface CatalogTrack extends Omit<PlaylistTrack, 'file' | 'source'> {
   /** When the track entered the library (created_at, else first seen), epoch ms. */
   addedAt: number;
   album?: string;
+  /** From the file's tags (track analysis); groups compilations under one album. */
+  albumArtist?: string;
   year?: number;
+  trackNo?: number;
+  discNo?: number;
+  /** `artwork` key of the embedded cover (track analysis). */
+  artworkHash?: string;
   sampleRate?: number;
   bitsPerSample?: number;
   channels?: number;
@@ -43,12 +52,51 @@ export interface CatalogArtist {
   albumCount: number;
 }
 
-/** Cover art, keyed by a content hash so identical art is stored once (filled from Phase 2). */
+/** Cover art, keyed by its SHA-256 so identical art is stored once (track analysis). */
 export interface CatalogArtwork {
   hash: string;
   blob: Blob;
   mime: string;
   size: number;
+  /** Small copy for lists and grids, when the analysis worker could draw one. */
+  thumb?: Blob;
+}
+
+/**
+ * What the track analysis (src/analysis/) learned about one file. Its own table, so a
+ * remote sync, which rewrites `tracks` rows, never overwrites it; the library view
+ * merges it into the rows (catalog/trackAnalysis.ts). Valid while `version` is
+ * ANALYZER_VERSION and `signature` matches the file (`analysisSignature`).
+ */
+export interface CatalogAnalysis {
+  source: TrackSource;
+  sourceId: string;
+  version: number;
+  signature: string;
+  /** What succeeded; `none` when even the tags pass failed. */
+  level: AnalysisLevel | 'none';
+  analyzedAt: number;
+  /** The last attempt at `failedLevel` failed (`attempts` in a row). */
+  failure?: { level: AnalysisLevel; message: string; at: number; attempts: number };
+  tags: AnalysisTags;
+  specs: AnalysisSpecs;
+  /** ReplayGain tags in the file. */
+  replayGain?: ReplayGainTags;
+  artworkHash?: string;
+  /** Full pass only. */
+  loudness?: LoudnessSummary;
+  /** ReplayGain 2.0 album gain over every analysed track of `albumId` (catalog/trackAnalysis.ts). */
+  albumGain?: { albumId: string; gainDb: number; peak: number };
+}
+
+/** The bulky part of a full analysis, read one track at a time (scrubber, album gain). */
+export interface CatalogAnalysisData {
+  source: TrackSource;
+  sourceId: string;
+  /** Scrubber min/max pairs as signed bytes (analysis/waveform.ts). */
+  waveform?: Int8Array;
+  /** Gating-block histogram for album loudness. */
+  histogram?: LoudnessHistogram;
 }
 
 export interface CatalogSource {
@@ -83,6 +131,8 @@ export class CatalogDb extends Dexie {
   scanState!: Table<CatalogScanState, string>;
   playlists!: Table<LocalPlaylist, string>;
   state!: Table<CatalogStateRow, string>;
+  analysis!: Table<CatalogAnalysis, [string, string]>;
+  analysisData!: Table<CatalogAnalysisData, [string, string]>;
 
   /** The IndexedDB factory this catalog opens on (legacy imports read other databases from it). */
   readonly factory: IDBFactory | undefined;
@@ -100,6 +150,11 @@ export class CatalogDb extends Dexie {
       scanState: 'sourceId',
       playlists: 'id, updatedAt',
       state: 'key',
+    });
+    // Track analysis (#295): kept apart from `tracks` so a sync cannot overwrite it.
+    this.version(2).stores({
+      analysis: '[source+sourceId]',
+      analysisData: '[source+sourceId]',
     });
   }
 }

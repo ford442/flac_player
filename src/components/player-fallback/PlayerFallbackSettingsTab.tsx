@@ -8,6 +8,7 @@ import type { LatencyMode } from '../../audio/sampleRatePolicy';
 import { useActions } from '../PlayerActionsContext';
 import { useSettings, useTransport } from '../../player/selectors';
 import { OutputModeOptions } from './OutputModeOptions';
+import { TrackAnalysisPanel } from '../TrackAnalysisPanel';
 import {
   isCompatibilityVisualizerEnabled,
   setCompatibilityVisualizer,
@@ -115,6 +116,15 @@ export const PlayerFallbackSettingsTab: React.FC<PlayerFallbackSettingsTabProps>
               </span>
             </span>
           </label>
+        </div>
+        <div className="bg-white/5 rounded-xl p-5 border border-white/10 space-y-3">
+          <span className="text-xs font-semibold uppercase tracking-wider text-gray-400">Track analysis</span>
+          <p className="text-xs text-gray-400">
+            In the background, the player reads each track&apos;s tags and cover art and measures
+            its length, loudness (EBU R128) and waveform. Tracks without ReplayGain tags get
+            ReplayGain 2.0 gains from the measurement. Playback always comes first.
+          </p>
+          <TrackAnalysisPanel />
         </div>
         <div className="bg-white/5 rounded-xl p-5 border border-white/10 space-y-3">
           <span className="text-xs font-semibold uppercase tracking-wider text-gray-400">Offline</span>
