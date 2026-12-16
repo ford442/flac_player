@@ -5,7 +5,9 @@
 #
 # Compiles, through the thin C ABI in src/dsp/dsp_wasm_entry.cpp:
 #   src/engine/dsp_chain.h     ReplayGain + pre-amp -> pitch hold (dsp_stretch.h, Signalsmith
-#                              Stretch) -> EQ -> true-peak limiter (dsp_limiter.h) -> volume,
+#                              Stretch) -> EQ -> rack (dsp_graph.h: dsp_peq.h, dsp_crossfeed.h,
+#                              dsp_convolver.h on Signalsmith Linear's FFT) -> true-peak
+#                              limiter (dsp_limiter.h) -> volume,
 #                              run by src/audio/worklets/dspChainProcessor.js
 #   src/engine/dsp_fft.h       the `fft_spectrum` CPU golden (main thread, src/audio/wasmFft.ts)
 #   src/engine/dsp_loudness.h  EBU R128 momentary / short-term (main thread, src/audio/loudnessMeter.ts)
@@ -36,8 +38,8 @@ mkdir -p "$OUT_DIR"
 
 # Keep in sync with dsp_wasm_entry.cpp (EMSCRIPTEN_KEEPALIVE) and the export
 # typedefs in dspChainProcessor.js / wasmFft.ts / loudnessMeter.ts /
-# src/audio/engine/dspWasm.ts (mixer_*, converter_*).
-EXPORTS='["_scratch_ptr","_scratch_floats","_set_eq_band","_set_replaygain","_request_reset","_process","_set_playback_rate","_configure_stretch","_stretch_engaged","_limiter_latency_frames","_fft_out_ptr","_fft_lines_ptr","_fft_spectrum","_loudness_reset","_loudness_push","_loudness_momentary","_loudness_short_term","_program_reset","_program_push","_program_integrated","_program_range","_program_true_peak","_program_sample_peak","_program_bins","_program_block_counts_ptr","_program_block_energy_ptr","_mixer_configure","_mixer_deck_reset","_mixer_window_space","_mixer_window_ptr","_mixer_window_commit","_mixer_deck_status","_mixer_start","_mixer_stop","_mixer_queue","_mixer_unqueue","_mixer_set_rate","_mixer_render","_mixer_out_ptr","_mixer_max_render","_mixer_events_ptr","_mixer_clear_events","_mixer_position","_mixer_play_deck","_mixer_started","_mixer_underruns","_mixer_underrun_frames","_converter_reset","_converter_half_taps","_converter_space","_converter_write_ptr","_converter_commit","_converter_end","_converter_pull"]'
+# src/audio/engine/dspWasm.ts (mixer_*, converter_*) / src/audio/rack/rackWasm.ts (rack_*).
+EXPORTS='["_scratch_ptr","_scratch_floats","_set_eq_band","_set_replaygain","_request_reset","_process","_set_playback_rate","_configure_stretch","_stretch_engaged","_limiter_latency_frames","_fft_out_ptr","_fft_lines_ptr","_fft_spectrum","_loudness_reset","_loudness_push","_loudness_momentary","_loudness_short_term","_program_reset","_program_push","_program_integrated","_program_range","_program_true_peak","_program_sample_peak","_program_bins","_program_block_counts_ptr","_program_block_energy_ptr","_mixer_configure","_mixer_deck_reset","_mixer_window_space","_mixer_window_ptr","_mixer_window_commit","_mixer_deck_status","_mixer_start","_mixer_stop","_mixer_queue","_mixer_unqueue","_mixer_set_rate","_mixer_render","_mixer_out_ptr","_mixer_max_render","_mixer_events_ptr","_mixer_clear_events","_mixer_position","_mixer_play_deck","_mixer_started","_mixer_underruns","_mixer_underrun_frames","_converter_reset","_converter_half_taps","_converter_space","_converter_write_ptr","_converter_commit","_converter_end","_converter_pull","_configure_rack","_rack_block_frames","_rack_latency_frames","_rack_active","_rack_set_module","_rack_set_peq","_rack_set_peq_band","_rack_set_crossfeed","_rack_set_convolver","_rack_set_ab","_rack_commit","_rack_ir_stage","_rack_ir_commit","_rack_ir_pending","_rack_ir_loaded","_rack_ir_max_frames"]'
 
 echo "Compiling dsp_chain.h -> $OUT_DIR/dsp-chain.js"
 em++ \

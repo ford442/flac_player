@@ -15,9 +15,9 @@ async function engineWasm(): Promise<EngineWasmExports> {
 const f32 = (w: EngineWasmExports) => new Float32Array(w.memory.buffer);
 
 describe('public/dsp-chain.wasm', () => {
-  it('instantiates with no imports and a fixed 6 MiB memory', async () => {
+  it('instantiates with no imports and a fixed 10 MiB memory', async () => {
     const w = await engineWasm();
-    expect(w.memory.buffer.byteLength).toBe(6 * 1024 * 1024);
+    expect(w.memory.buffer.byteLength).toBe(10 * 1024 * 1024);
     expect(() => w.memory.grow(1)).toThrow();
     const exports = w as unknown as Record<string, unknown>;
     for (const name of ['process', 'set_eq_band', 'fft_spectrum', 'loudness_push', 'mixer_render', 'converter_pull']) {

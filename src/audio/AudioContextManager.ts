@@ -7,6 +7,7 @@ import {
   isDspWasmSupported,
   type DspChainSettings,
 } from './DspChainNode';
+import type { DspRackIr, DspRackWire } from './worklets/dspChainMessages';
 import { applyAnalyserPolicy } from './analyserPolicy';
 import { setAnalysisTap } from './analysisRing';
 import { sharedLoudnessMeter, type LoudnessReading } from './loudnessMeter';
@@ -74,6 +75,32 @@ export interface AudioOutputInfo {
 }
 
 export type DspEngine = 'wasm' | 'web-audio';
+
+/** An impulse response prepared for one context rate (src/audio/rack/rackController.ts). */
+export interface RackIrAtRate extends DspRackIr {
+  sampleRate: number;
+}
+
+/**
+ * Where the rack (src/engine/dsp_graph.h, in the dsp-chain worklet) stands, for Settings and
+ * the rack controller. `ready`: the worklet runs it. `pending`: no graph yet, or the module
+ * is loading; settings are kept and applied when it attaches. `unavailable`: the Web Audio
+ * fallback plays (it has no rack) and `reason` says why.
+ */
+export interface RackStatus {
+  state: 'ready' | 'pending' | 'unavailable';
+  reason: string | null;
+  /** Context rate the rack runs at (null before a graph exists). */
+  sampleRate: number | null;
+  /** The worklet's channel count. */
+  channels: number;
+  /** IR taps per channel the convolver holds (0 unless ready). */
+  maxIrFrames: number;
+  /** Id of the impulse response the worklet holds, or null. */
+  irLoaded: string | null;
+  /** '' = system default output; the per-device preset memory is keyed by it. */
+  sinkId: string;
+}
 
 /**
  * Who changes the source rate: 'graph' = a buffered source playing varispeed
@@ -173,6 +200,13 @@ export class AudioContextManager {
   private preservePitch = true;
   private rateSource: RateSource = 'graph';
   private eqGains: number[] = DEFAULT_EQ_BANDS.map(() => 0);
+  private rackWire: DspRackWire | null = null;
+  private rackIr: RackIrAtRate | null = null;
+  private rackIrLoaded: string | null = null;
+  /** Why the last attempt to load the dsp-chain worklet failed (rack status reason). */
+  private dspError: string | null = null;
+  private readonly rackListeners = new Set<() => void>();
+  private rackStatus: RackStatus | null = null;
   private policy: AudioContextOptionsPolicy = { ...DEFAULT_AUDIO_CONTEXT_POLICY };
   private appliedLatencyHint: AudioContextLatencyHint = this.policy.latencyHint;
   private appliedRenderSizeHint: RenderSizeHint | undefined = undefined;
@@ -334,6 +368,7 @@ export class AudioContextManager {
    */
   async setSinkId(sinkId: string): Promise<boolean> {
     this.sinkId = sinkId;
+    this.notifyRack();
     const ctx = this.context as SinkAudioContext | null;
     if (!ctx || typeof ctx.setSinkId !== 'function') return true;
     if (this.currentContextSinkId(ctx) === sinkId && !isSilentSink(ctx.sinkId)) return true;
@@ -343,6 +378,7 @@ export class AudioContextManager {
     } catch (err) {
       console.warn('[AudioContextManager] setSinkId rejected; using default output', err);
       this.sinkId = '';
+      this.notifyRack();
       try {
         await ctx.setSinkId('');
       } catch {
@@ -386,7 +422,112 @@ export class AudioContextManager {
    * it runs. Clocks, gapless and rooms add it to `outputLatency`.
    */
   getDspLatency(): number {
-    return this.getLimiterLatency() + this.getPitchHold().latency;
+    return this.getLimiterLatency() + this.getPitchHold().latency + this.getRackLatency();
+  }
+
+  /** Seconds the rack delays the output: the convolver's block while it runs (0 otherwise). */
+  getRackLatency(): number {
+    const wire = this.rackWire;
+    const dsp = this.dspChain;
+    if (!dsp || !wire || wire.ab || !wire.enabled[2] || this.rackIrLoaded === null) return 0;
+    return dsp.rackConvolverLatency;
+  }
+
+  /**
+   * The rack's preset in the worklet's form (src/audio/rack/rackPreset.ts encodeRackPreset).
+   * Kept across graph rebuilds and sent to every new dsp-chain worklet; null = all off.
+   */
+  setRack(wire: DspRackWire | null): void {
+    this.rackWire = wire;
+    if (wire) this.dspChain?.setRack(wire);
+    this.notifyRack();
+  }
+
+  getRack(): DspRackWire | null {
+    return this.rackWire;
+  }
+
+  /**
+   * The convolver's impulse response, prepared for `ir.sampleRate` (the context rate; a
+   * new graph at another rate needs it prepared again: {@link getRackStatus} reports the
+   * rate). Resolves whether the worklet holds it; null clears the stored IR.
+   */
+  async setRackIr(ir: RackIrAtRate | null): Promise<boolean> {
+    this.rackIr = ir;
+    if (!ir) {
+      this.rackIrLoaded = null;
+      this.notifyRack();
+      return true;
+    }
+    return this.sendRackIr(this.dspChain);
+  }
+
+  private async sendRackIr(dsp: DspChainNode | null): Promise<boolean> {
+    const ir = this.rackIr;
+    const ctx = this.context;
+    if (!dsp || !ir || !ctx || ir.sampleRate !== ctx.sampleRate) return false;
+    const loaded = await dsp.loadRackIr(ir);
+    if (this.dspChain === dsp && this.rackIr === ir) {
+      this.rackIrLoaded = loaded ? ir.id : null;
+      this.notifyRack();
+    }
+    return loaded;
+  }
+
+  /** Where the rack stands (stable object between changes, for useSyncExternalStore). */
+  getRackStatus(): RackStatus {
+    const ctx = this.context;
+    const dsp = this.dspChain;
+    let state: RackStatus['state'];
+    let reason: string | null = null;
+    if (isDspWasmDisabledByUrl()) {
+      state = 'unavailable';
+      reason = 'The DSP rack runs in the WebAssembly chain, which ?dsp=webaudio turns off (the Web Audio fallback has no rack).';
+    } else if (ctx && !isDspWasmSupported(ctx)) {
+      state = 'unavailable';
+      reason = 'This browser has no AudioWorklet or WebAssembly, so the WebAssembly DSP chain (and the rack in it) cannot run.';
+    } else if (dsp && dsp.rack) {
+      state = 'ready';
+    } else if (dsp) {
+      state = 'unavailable';
+      reason = 'The loaded dsp-chain.wasm has no rack (an outdated cached copy?); reload the page.';
+    } else if (this.dspPending || !ctx) {
+      state = 'pending';
+    } else {
+      state = 'unavailable';
+      reason = `The WebAssembly DSP chain failed to load${this.dspError ? ` (${this.dspError})` : ''}; the Web Audio fallback plays without the rack.`;
+    }
+    const next: RackStatus = {
+      state,
+      reason,
+      sampleRate: ctx ? ctx.sampleRate : null,
+      channels: dsp?.channels ?? (ctx ? this.dspChannelCount(ctx) : 2),
+      maxIrFrames: state === 'ready' ? dsp?.rack?.maxIrFrames ?? 0 : 0,
+      irLoaded: state === 'ready' ? this.rackIrLoaded : null,
+      sinkId: this.sinkId,
+    };
+    const prev = this.rackStatus;
+    if (prev && (Object.keys(next) as (keyof RackStatus)[]).every((k) => prev[k] === next[k])) return prev;
+    this.rackStatus = next;
+    return next;
+  }
+
+  /** Rack status changes (attach / detach, IR loaded, output device). */
+  subscribeRackStatus(listener: () => void): () => void {
+    this.rackListeners.add(listener);
+    return () => {
+      this.rackListeners.delete(listener);
+    };
+  }
+
+  private notifyRack(): void {
+    for (const listener of this.rackListeners) {
+      try {
+        listener();
+      } catch (err) {
+        console.warn('[AudioContextManager] rack listener failed', err);
+      }
+    }
   }
 
   /** Who holds pitch at the current source rate (see {@link setSourceRate}). */
@@ -653,13 +794,17 @@ export class AudioContextManager {
     const channels = this.dspChannelCount(ctx);
     let dsp: DspChainNode;
     this.dspPending = true;
+    this.notifyRack();
     try {
       dsp = await DspChainNode.create(ctx, channels, this.dspSettings());
+      this.dspError = null;
     } catch (err) {
       console.warn('[AudioContextManager] DSP WASM unavailable; using Web Audio EQ / ReplayGain (speed is varispeed)', err);
+      this.dspError = err instanceof Error ? err.message : String(err);
       return;
     } finally {
       if (this.context === ctx) this.dspPending = false;
+      this.notifyRack();
     }
     if (this.context !== ctx || !this.inputGain || !this.analyser) {
       dsp.disconnect();
@@ -674,10 +819,15 @@ export class AudioContextManager {
     dsp.setVolume(settings.volume);
     dsp.setEQGains(settings.eqGains);
     dsp.setPlaybackRate(settings.playbackRate, settings.preservePitch);
+    if (settings.rack) dsp.setRack(settings.rack);
     dsp.node.connect(this.analyser);
     this.inputGain.disconnect();
     this.inputGain.connect(dsp.node);
     previous?.disconnect();
+    // A new worklet starts without an impulse response.
+    this.rackIrLoaded = null;
+    this.notifyRack();
+    void this.sendRackIr(dsp);
     if (dsp.channels !== this.dspChannelCount(ctx)) {
       // The track's channel count changed while loading; rebuild at the new width.
       this.dspAttach = this.attachDspChain(ctx);
@@ -693,6 +843,7 @@ export class AudioContextManager {
       // An element that holds pitch itself reaches the chain at its own pitch.
       playbackRate: this.rateSource === 'element' ? 1 : this.sourceRate,
       preservePitch: this.preservePitch,
+      rack: this.rackWire,
     };
   }
 
@@ -773,6 +924,7 @@ export class AudioContextManager {
     this.limiter?.disconnect();
     this.dspChain?.disconnect();
     this.dspChain = null;
+    this.rackIrLoaded = null;
     setAnalysisTap('dsp-chain', null);
     this.inputGain = null;
     this.context = null;
@@ -793,6 +945,7 @@ export class AudioContextManager {
       }
     }
     this.notifyGraphListeners();
+    this.notifyRack();
     return next;
   }
 

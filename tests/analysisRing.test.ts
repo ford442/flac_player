@@ -207,14 +207,15 @@ describe('analysis ring (dsp-chain worklet writer → AnalysisRingReader)', () =
     expect(read.frames).toBe(128);
   });
 
-  it('ready reports the pitch-hold and limiter latencies the processor sized at construction', () => {
+  it('ready reports the pitch-hold and limiter latencies and the rack capacity the processor sized at construction', () => {
     posted.length = 0;
     processor(null, 2);
-    // Limiter: 5 ms look-ahead + 16 frames of detector lag + 1.
+    // Limiter: 5 ms look-ahead + 16 frames of detector lag + 1. Rack: 131072 channel-taps.
     expect(posted).toContainEqual({
       type: 'ready',
       stretchLatencyFrames: Math.round(0.15 * RATE),
       limiterLatencyFrames: Math.round(0.005 * RATE) + 17,
+      rack: { maxIrFrames: 65536, blockFrames: 128 },
     });
   });
 

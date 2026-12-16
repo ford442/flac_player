@@ -86,7 +86,7 @@ so `getDecodedPcm()` is null. No AudioWorklet or module workers → loads reject
 MediaElementSource → the same graph; gapless / crossfade start a second element. URLs only (no local files).
 Listening rooms play here (`getSyncClock`).
 
-Speaker DSP for both outputs (ReplayGain + pre-amp → pitch hold → EQ → true-peak
+Speaker DSP for both outputs (ReplayGain + pre-amp → pitch hold → EQ → rack → true-peak
 limiter → volume) is the `dsp-chain` AudioWorklet running `src/engine/dsp_chain.h` as WASM. The limiter
 (`src/engine/dsp_limiter.h`: 4× true peak, 5 ms look-ahead, per-frame channel-linked gain, −1 dBTP) stays
 after the EQ; its latency is reported next to the stretch latency (`getDspLatency()`). Gain changes ramp
@@ -100,7 +100,26 @@ limiter toggle. `npm run test:native` (host) covers the limiter and the mixer; C
 `dsp_stretch.h` (Signalsmith Stretch, pinned in `scripts/dsp-third-party.sh`) transposes by 1/rate.
 Backends report `setSourceRate(rate, preservePitch, 'graph' | 'element')`; native `<audio>` is
 `'element'` (holds pitch itself, chain stays 1× — rooms' nudges never touch the stretcher). Only
-`configure_stretch` (worklet constructor) allocates; `dsp-chain.wasm` memory is fixed (6 MiB, growth off).
+`configure_stretch` (worklet constructor) allocates; `dsp-chain.wasm` memory is fixed (10 MiB, growth off).
+
+**DSP rack (listening studio):** `src/engine/dsp_graph.h` runs ordered, bypassable modules between the tone EQ
+and the limiter (the limiter stays last): parametric EQ (`dsp_peq.h`, 16 RBJ bands, AutoEQ shapes), bs2b
+crossfeed (`dsp_crossfeed.h`), uniformly partitioned convolution (`dsp_convolver.h`, block 128, Signalsmith
+Linear `RealFFT`; never `dsp_fft.h`, which is not real-time safe). Fixed capacity: `configure_rack` (worklet
+constructor, beside `configure_stretch`) is its only allocation, `DSP_CONV_HEAP_BUDGET` 3.53 MiB = 131072
+channel-taps (stereo 65536); raise the budget in `wasm-flags.sh` with it, never turn growth on. A settled-off
+module is skipped, so all-off is bit-exact; bypass and A/B fade over 20 ms; IR swaps crossfade.
+```
+RackPanel (Settings) → RackController (audio/rack/rackController.ts, started from Player)
+  preset: RackPreset v1 (rackPreset.ts) → encodeRackPreset → AudioContextManager.setRack → worklet `rack`
+  IR: WAV → workers/rackWorker.ts (decode, dsp_sinc resample, fit) → setRackIr → worklet `rackIr` (staged, prepared on the audio thread)
+  A/B: loudnessMatch.ts in the worker (pink noise, program_* BS.1770-4) → trim dB → `ab` + `abTrimDb`
+  storage: Dexie v3 `rackPresets`, `impulseResponses`; current preset per device at state `rack:device:<sinkId|default>`
+```
+Wire format (`DspRackWire`) lives in `worklets/dspChainMessages.ts`; `dspChainProcessor.js`'s `applyRack` and
+`audio/rack/rackWasm.ts`'s `writeRack` must stay in step with it. Without the WASM chain
+`getRackStatus()` is `unavailable` with a reason and the panel says so. `npm run test:native` and
+`test:dsp-golden` (`dsp_rack_*`) pin the acceptance numbers; see `docs/AUDIO_BACKENDS.md` → DSP rack.
 
 **Analysis ring (shared post-DSP PCM tap):** the dsp-chain worklet (`dspChainProcessor.js`) writes
 an 8 × u32 header + data layout into a SharedArrayBuffer; `src/audio/analysisRing.ts` reads it
@@ -179,7 +198,8 @@ controls are ARIA sliders (`utils/sliderKeys.ts`). `eslint-plugin-jsx-a11y` runs
 
 - One Dexie database `flac_player` (`src/catalog/db.ts`): `tracks`, `albums`, `artists`, `artwork`,
   `sources`, `scanState`, `playlists`, `state` (the saved queue lives at `state.queue`); version 2 adds
-  `analysis` and `analysisData` (track analysis, kept apart so a sync never overwrites them).
+  `analysis` and `analysisData` (track analysis, kept apart so a sync never overwrites them); version 3 adds
+  `rackPresets` and `impulseResponses` (the DSP rack).
   Schema changes are a new `db.version(n)` with an upgrade — never edit an existing version.
 - The catalog is the offline source of truth for the library view; `trackCache` stays the audio store.
   Remote rows are `source: 'library'`; host-trashed rows stay with `trashed: true` and are hidden.
@@ -251,7 +271,7 @@ Server rewrites must serve `<base>/service-worker.js` as JS, not the SPA fallbac
 ## WASM builds
 
 ```bash
-npm run build:wasm:dsp     # public/dsp-chain.wasm: dsp_chain.h + dsp_fft.h + dsp_loudness.h + engine_mixer.h + dsp_sinc.h
+npm run build:wasm:dsp     # public/dsp-chain.wasm: dsp_chain.h (+ dsp_graph.h rack) + dsp_fft.h + dsp_loudness.h + engine_mixer.h + dsp_sinc.h
 npm run build:projectm     # optional Milkdrop host
 npm run verify:wasm        # CI artifact check
 ```
@@ -261,7 +281,7 @@ library gets a profile there, never an inline `em++` line. Both are built with t
 `scripts/emsdk-version` (the build refuses any other emcc; if `$EMSDK` points at another release,
 `export EMSDK=$PWD/emsdk`). Only `dsp-chain` compiles `src/engine/dsp_chain.h`: one module, one
 instance per role (speaker chain, engine mixer, engine worker converters, main-thread analysis, track
-analysis worker).
+analysis worker, rack worker).
 Every source hash covers `wasm-flags.sh`, so a flag change rebuilds both. Never merge `public/*.wasm`
 or `*.sha256` textually; rebuild them.
 

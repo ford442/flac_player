@@ -490,6 +490,10 @@ describe('pitch hold reporting (#283)', () => {
       setVolume: () => {},
       setEQGains: () => {},
       setPlaybackRate,
+      rack: { maxIrFrames: 65536, blockFrames: 128 },
+      rackConvolverLatency: 128 / 48000,
+      setRack: vi.fn(),
+      loadRackIr: vi.fn(async () => true),
       disconnect: () => {},
     };
     return { fake, setPlaybackRate };
@@ -504,8 +508,72 @@ describe('pitch hold reporting (#283)', () => {
     const manager = new AudioContextManager();
     await manager.ensureForTrack({ sampleRate: 48000, channels: 2 });
     await vi.waitFor(() => expect(manager.getDspEngine()).toBe('wasm'));
-    return { manager, create, setPlaybackRate };
+    return { manager, create, setPlaybackRate, fake };
   }
+
+  const RACK_WIRE = {
+    order: [0, 1, 2], enabled: [0, 0, 1], peqPreampDb: 0, peq: [], crossfeedHz: 700, crossfeedFeedDb: 4.5,
+    convolverGainDb: 0, ab: false, abTrimDb: 0,
+  };
+
+  it('the rack: sends the preset and IR to the worklet, reports its status and the convolver latency', async () => {
+    const { manager, fake, create } = await managerWithDsp(7200);
+    expect(create.mock.calls[0]![2]).toMatchObject({ rack: null });
+    const listener = vi.fn();
+    manager.subscribeRackStatus(listener);
+    const rate = manager.getContext().sampleRate;
+    expect(manager.getRackStatus()).toMatchObject({ state: 'ready', reason: null, sampleRate: rate, maxIrFrames: 65536, irLoaded: null });
+    manager.setRack(RACK_WIRE);
+    expect(fake.setRack).toHaveBeenLastCalledWith(RACK_WIRE);
+    // No IR yet: the convolver does not run, so it adds no latency.
+    expect(manager.getRackLatency()).toBe(0);
+    // An IR prepared for another rate is kept but not sent.
+    const ir = { id: 'room', channels: 1, frames: 4, data: new Float32Array(4), sampleRate: rate * 2 };
+    expect(await manager.setRackIr(ir)).toBe(false);
+    expect(fake.loadRackIr).not.toHaveBeenCalled();
+    expect(await manager.setRackIr({ ...ir, sampleRate: rate })).toBe(true);
+    expect(manager.getRackStatus().irLoaded).toBe('room');
+    expect(listener).toHaveBeenCalled();
+    expect(manager.getRackLatency()).toBeCloseTo(128 / 48000, 9);
+    expect(manager.getDspLatency()).toBeCloseTo(128 / 48000, 9);
+    manager.setRack({ ...RACK_WIRE, ab: true });
+    expect(manager.getRackLatency()).toBe(0);
+    // The output device is part of the status (per-device presets follow it).
+    await manager.setSinkId('headphones');
+    expect(manager.getRackStatus().sinkId).toBe('headphones');
+  });
+
+  it('the rack is unavailable, with a reason, on the Web Audio fallback', async () => {
+    restore = installRecordingAudioContext();
+    const manager = new AudioContextManager();
+    expect(manager.getRackStatus().state).toBe('pending');
+    await manager.ensureForTrack({ sampleRate: 48000, channels: 2 });
+    const status = manager.getRackStatus();
+    expect(status.state).toBe('unavailable');
+    expect(status.reason).toMatch(/AudioWorklet or WebAssembly/);
+    // Settings are still kept for when a chain attaches.
+    manager.setRack(RACK_WIRE);
+    expect(manager.getRack()).toEqual(RACK_WIRE);
+    expect(manager.getRackLatency()).toBe(0);
+  });
+
+  it('the rack is unavailable, with a reason, when the dsp-chain module fails to load or ?dsp=webaudio is set', async () => {
+    restore = installRecordingAudioContext();
+    vi.stubGlobal('AudioWorkletNode', class {});
+    const { DspChainNode } = await import('../src/audio/DspChainNode');
+    vi.spyOn(DspChainNode, 'create').mockRejectedValue(new Error('dsp-chain.wasm: HTTP 404'));
+    const manager = new AudioContextManager();
+    await manager.ensureForTrack({ sampleRate: 48000, channels: 2 });
+    await vi.waitFor(() => expect(manager.getRackStatus().state).toBe('unavailable'));
+    expect(manager.getRackStatus().reason).toMatch(/failed to load \(dsp-chain.wasm: HTTP 404\)/);
+
+    window.history.replaceState(null, '', '/?dsp=webaudio');
+    try {
+      expect(manager.getRackStatus().reason).toMatch(/\?dsp=webaudio/);
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  });
 
   it('graph sources: the dsp-chain worklet holds pitch and gets the source rate', async () => {
     const { manager, create, setPlaybackRate } = await managerWithDsp(7200);

@@ -43,7 +43,7 @@ Last updated: December 2026
 ## 3. Complexity Hotspots
 
 *   **WASM memory (`public/dsp-chain.wasm`, `src/audio/engine/engineWasm.ts`):**
-    *   One module, one compile of `dsp_chain.h`, one instance per role: speaker chain, engine mixer, each worker converter, main-thread analysis. Memory is a fixed 6 MiB (growth off), so views never go stale; only `configure_stretch` allocates.
+    *   One module, one compile of `dsp_chain.h`, one instance per role: speaker chain, engine mixer, each worker converter, main-thread analysis. Memory is a fixed 10 MiB (growth off), so views never go stale; only `configure_stretch` and `configure_rack` allocate.
     *   PCM lives in JS rings (16 s per deck, capped at 16 MiB), never in WASM memory beyond one render quantum.
     *   **Toolchain pin:** every WASM artifact is built with the emsdk in `scripts/emsdk-version` (`scripts/emsdk-env.sh` refuses another emcc). Flags come from the profiles in `scripts/wasm-flags.sh` (`standalone-dsp`, `projectm`). Audio C++ uses `-fno-exceptions -fno-rtti`.
     *   **projectM heap:** default 16 MiB initial, **256 MiB `MAXIMUM_MEMORY`** (measured: stays at 16 MiB rendering at 4K with preset switching), no SDL (WebGL2 context via `emscripten_webgl_create_context`), exception catching on (libprojectM throws on bad presets), WebGL2-only (`FULL_ES3`, which implies `FULL_ES2`), `-O2`, no pthread; hashed in `public/projectm/projectm-source.sha256`.

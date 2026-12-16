@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Scalar-vs-SIMD speaker DSP golden, FFT golden and pitch-hold (stretch)
-# golden, built with the pinned emsdk and profile and run under node
+# Scalar-vs-SIMD speaker DSP golden, FFT golden, pitch-hold (stretch) golden
+# and the DSP rack golden (parametric EQ SIMD == scalar, SIMD convolution ==
+# direct, heap budgets, the 96 kHz full-rack benchmark), built with the pinned
+# emsdk and profile and run under node
 # (tests/native/*_golden.cpp). The stretch golden also measures the wasm32 heap
 # the stretcher needs (DSP_STRETCH_HEAP_BUDGET) and that dsp_process never
 # allocates.
@@ -19,7 +21,7 @@ source "$SCRIPT_DIR/wasm-flags.sh"
 wasm_profile standalone-dsp
 
 mkdir -p "$OUT"
-for name in dsp_simd_golden analysis_golden dsp_stretch_golden; do
+for name in dsp_simd_golden analysis_golden dsp_stretch_golden dsp_rack_golden; do
   em++ "${WASM_CODEGEN_FLAGS[@]}" "${DSP_THIRD_PARTY_INCLUDES[@]}" -s ENVIRONMENT=node \
     "$PROJECT_ROOT/tests/native/$name.cpp" -o "$OUT/$name.js"
   node "$OUT/$name.js"

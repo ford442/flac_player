@@ -8,16 +8,20 @@ import {
   type DspChainInbound,
   type DspChainOptions,
   type DspChainOutbound,
+  type DspRackCapacity,
+  type DspRackIr,
+  type DspRackWire,
 } from './worklets/dspChainMessages';
 
 /**
- * Speaker DSP (ReplayGain + pre-amp -> pitch hold -> EQ -> true-peak limiter ->
+ * Speaker DSP (ReplayGain + pre-amp -> pitch hold -> EQ -> rack -> true-peak limiter ->
  * volume) as one AudioWorkletNode running src/engine/dsp_chain.h compiled to
  * public/dsp-chain.wasm, for every output. AudioContextManager wires it between
  * the backend input and the analyser and keeps a GainNode / EQChain / LimiterNode
  * chain in the same order as the fallback when the module or AudioWorklet is
  * unavailable. The fallback has no pitch hold (the speed control is then
- * varispeed), and its limiter has no true-peak detection.
+ * varispeed), no rack (parametric EQ, crossfeed, convolution), and its limiter has
+ * no true-peak detection.
  *
  * The processor also copies its output into an analysis ring (analysisRing.ts)
  * when the page is cross-origin isolated: the post-DSP PCM tap that meters and
@@ -42,6 +46,8 @@ export interface DspChainSettings {
   playbackRate: number;
   /** Transpose by 1/playbackRate in the worklet so only the tempo changes. */
   preservePitch: boolean;
+  /** The rack's preset (src/audio/rack/rackPreset.ts encodeRackPreset); null = all modules off. */
+  rack: DspRackWire | null;
 }
 
 const FLAT_SETTINGS: DspChainSettings = {
@@ -51,6 +57,7 @@ const FLAT_SETTINGS: DspChainSettings = {
   volume: 1,
   playbackRate: 1,
   preservePitch: true,
+  rack: null,
 };
 
 /** DEFAULT_EQ_BANDS layout with the given gains, in the dsp_chain.h encoding. */
@@ -118,6 +125,7 @@ export function isDspWasmSupported(context: BaseAudioContext): boolean {
 interface DspReady {
   stretchLatencyFrames: number;
   limiterLatencyFrames: number;
+  rack: DspRackCapacity | null;
 }
 
 function waitForReady(node: AudioWorkletNode): Promise<DspReady> {
@@ -127,16 +135,19 @@ function waitForReady(node: AudioWorkletNode): Promise<DspReady> {
       reject(new Error(`dsp-chain processor not ready after ${READY_TIMEOUT_MS} ms`));
     }, READY_TIMEOUT_MS);
     node.port.onmessage = (e: MessageEvent<DspChainOutbound>) => {
+      const msg = e.data;
+      if (msg.type !== 'ready' && msg.type !== 'error') return;
       clearTimeout(timer);
       node.port.onmessage = null;
-      if (e.data.type === 'ready') {
+      if (msg.type === 'ready') {
         resolve({
-          stretchLatencyFrames: e.data.stretchLatencyFrames,
-          // An older cached module may not report it.
-          limiterLatencyFrames: e.data.limiterLatencyFrames ?? 0,
+          stretchLatencyFrames: msg.stretchLatencyFrames,
+          // An older cached module may not report them.
+          limiterLatencyFrames: msg.limiterLatencyFrames ?? 0,
+          rack: msg.rack ?? null,
         });
       }
-      else reject(new Error(`dsp-chain processor: ${e.data.message}`));
+      else reject(new Error(`dsp-chain processor: ${msg.message}`));
     };
   });
 }
@@ -161,6 +172,7 @@ export class DspChainNode {
       volume: s.volume,
       playbackRate: s.playbackRate,
       preservePitch: s.preservePitch,
+      rack: s.rack,
     };
     const count = Math.max(1, Math.min(DSP_MAX_CHANNELS, Math.floor(channels)));
     const [wasm] = await Promise.all([loadDspWasm(), addProcessorModule(context)]);
@@ -198,9 +210,12 @@ export class DspChainNode {
       reader,
       Math.max(0, ready.stretchLatencyFrames | 0),
       Math.max(0, ready.limiterLatencyFrames | 0),
+      ready.rack,
       context.sampleRate,
     );
   }
+
+  private readonly irWaiters = new Map<string, Array<(loaded: boolean) => void>>();
 
   private constructor(
     readonly node: AudioWorkletNode,
@@ -211,8 +226,18 @@ export class DspChainNode {
     readonly stretchLatencyFrames: number,
     /** Delay the true-peak limiter adds while it is on (look-ahead + detector lag). */
     readonly limiterLatencyFrames: number,
+    /** What the rack holds; null when the module has no rack. */
+    readonly rack: DspRackCapacity | null,
     private readonly sampleRate: number,
-  ) {}
+  ) {
+    node.port.onmessage = (e: MessageEvent<DspChainOutbound>) => {
+      if (e.data.type !== 'rackIr') return;
+      const waiters = this.irWaiters.get(e.data.id);
+      const resolve = waiters?.shift();
+      if (waiters && waiters.length === 0) this.irWaiters.delete(e.data.id);
+      resolve?.(e.data.loaded);
+    };
+  }
 
   /** True when the worklet can hold pitch at this node's channel count × context rate. */
   get canHoldPitch(): boolean {
@@ -256,7 +281,33 @@ export class DspChainNode {
     this.post({ type: 'reset' });
   }
 
+  /** A whole rack preset; the worklet applies it at the next quantum as one snapshot. */
+  setRack(rack: DspRackWire): void {
+    if (this.rack) this.post({ type: 'rack', rack });
+  }
+
+  /**
+   * Load an impulse response (context rate, planar). Resolves whether it fit; the
+   * worklet then prepares it over the next blocks and crossfades from the previous one.
+   */
+  loadRackIr(ir: DspRackIr): Promise<boolean> {
+    if (!this.rack) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const waiters = this.irWaiters.get(ir.id) ?? [];
+      waiters.push(resolve);
+      this.irWaiters.set(ir.id, waiters);
+      this.post({ type: 'rackIr', ir });
+    });
+  }
+
+  /** Seconds the convolver delays the output while it runs (its block). */
+  get rackConvolverLatency(): number {
+    return this.rack && this.sampleRate > 0 ? this.rack.blockFrames / this.sampleRate : 0;
+  }
+
   disconnect(): void {
+    for (const waiters of this.irWaiters.values()) for (const resolve of waiters) resolve(false);
+    this.irWaiters.clear();
     try {
       this.node.disconnect();
     } catch {
