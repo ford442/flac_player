@@ -185,7 +185,10 @@ describe('storage', () => {
     const v2 = new CatalogDb('upgrade-test', { indexedDB: factory, IDBKeyRange });
     expect(await v2.tracks.get(['library', 'kept'])).toBeTruthy();
     expect(await v2.analysis.count()).toBe(0);
-    expect(v2.verno).toBe(2);
+    // Version 3 (DSP rack presets and impulse responses) comes along in the same upgrade.
+    expect(await v2.rackPresets.count()).toBe(0);
+    expect(await v2.impulseResponses.count()).toBe(0);
+    expect(v2.verno).toBe(3);
     v2.close();
   });
 });

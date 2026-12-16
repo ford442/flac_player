@@ -1,7 +1,7 @@
 // @ts-check
 /* global sampleRate */
 // AudioWorkletProcessor running the speaker DSP chain from src/engine/dsp_chain.h
-// (ReplayGain + pre-amp -> pitch hold -> EQ -> true-peak limiter -> volume) compiled to public/dsp-chain.wasm by
+// (ReplayGain + pre-amp -> pitch hold -> EQ -> rack -> true-peak limiter -> volume) compiled to public/dsp-chain.wasm by
 // scripts/build-dsp-wasm.sh, for every output: the engine worklet and native
 // `<audio>` both feed this graph. Static same-origin module (no blob
 // URL). Message types live in dspChainMessages.ts.
@@ -9,8 +9,11 @@
 // The module is STANDALONE_WASM with no imports: it is instantiated
 // synchronously here and never touches the network from the audio thread.
 // Its memory is fixed (growth off); the constructor sizes the pitch-hold
-// stretcher for this processor's format (channels, context rate), the only
-// allocation the module makes, so process() never allocates.
+// stretcher and the rack's convolver for this processor's format (channels,
+// context rate), the only allocations the module makes, so process() never
+// allocates. A rack preset arrives whole (`rack`) and is committed as one
+// snapshot; an impulse response (`rackIr`) is copied into the convolver's staging
+// area and prepared by the audio thread over the next blocks.
 //
 // The processed output is also copied into the analysis ring (header layout in
 // src/audio/analysisRing.ts; this is its only writer) when one is passed —
@@ -29,6 +32,8 @@ const RING_MAX_BLOCK = 8192;
 /** @typedef {import('./dspChainMessages').DspChainInbound} DspInbound */
 /** @typedef {import('./dspChainMessages').DspChainOutbound} DspOutbound */
 /** @typedef {import('./dspChainMessages').DspChainOptions} DspOptions */
+/** @typedef {import('./dspChainMessages').DspRackWire} DspRackWire */
+/** @typedef {import('./dspChainMessages').DspRackIr} DspRackIr */
 
 /**
  * @typedef {object} DspExports
@@ -43,7 +48,46 @@ const RING_MAX_BLOCK = 8192;
  * @property {(channels: number, sampleRate: number) => number} configure_stretch
  * @property {(sampleRate: number) => number} limiter_latency_frames
  * @property {(numFloats: number, channels: number, sampleRate: number, volume: number) => void} process
+ * @property {(channels: number, sampleRate: number) => number} [configure_rack]
+ * @property {() => number} rack_block_frames
+ * @property {(position: number, module: number, enabled: number) => void} rack_set_module
+ * @property {(count: number, preampDb: number) => void} rack_set_peq
+ * @property {(index: number, type: number, freq: number, q: number, gainDb: number, enabled: number) => void} rack_set_peq_band
+ * @property {(cutHz: number, feedDb: number) => void} rack_set_crossfeed
+ * @property {(gainDb: number) => void} rack_set_convolver
+ * @property {(bypass: number, trimDb: number) => void} rack_set_ab
+ * @property {() => void} rack_commit
+ * @property {(channels: number, frames: number) => number} rack_ir_stage
+ * @property {() => void} rack_ir_commit
  */
+
+/** dsp_graph.h DSP_RACK_MODULES. */
+const RACK_MODULES = 3;
+/** dsp_peq.h DSP_PEQ_MAX_BANDS. */
+const RACK_PEQ_MAX_BANDS = 16;
+
+/**
+ * Write a whole rack preset (dspChainMessages.ts DspRackWire) and commit it: the next
+ * quantum applies it as one snapshot. Runs between quanta; nothing is allocated.
+ * @param {DspExports} dsp
+ * @param {DspRackWire} rack
+ */
+function applyRack(dsp, rack) {
+  for (let position = 0; position < RACK_MODULES; position++) {
+    const module = rack.order[position] ?? position;
+    dsp.rack_set_module(position, module, rack.enabled[module] ? 1 : 0);
+  }
+  const count = Math.min(RACK_PEQ_MAX_BANDS, rack.peq.length);
+  dsp.rack_set_peq(count, rack.peqPreampDb);
+  for (let i = 0; i < count; i++) {
+    const b = /** @type {DspRackWire['peq'][number]} */ (rack.peq[i]);
+    dsp.rack_set_peq_band(i, b.type, b.frequency, b.q, b.gainDb, b.enabled ? 1 : 0);
+  }
+  dsp.rack_set_crossfeed(rack.crossfeedHz, rack.crossfeedFeedDb);
+  dsp.rack_set_convolver(rack.convolverGainDb);
+  dsp.rack_set_ab(rack.ab ? 1 : 0, rack.abTrimDb);
+  dsp.rack_commit();
+}
 
 class DspChainProcessor extends AudioWorkletProcessor {
   /** @param {AudioWorkletNodeOptions} options */
@@ -55,6 +99,7 @@ class DspChainProcessor extends AudioWorkletProcessor {
     this.volume = 1;
     /** @type {DspExports | null} */
     this.dsp = null;
+    this.hasRack = false;
     /** @type {Float32Array} */
     this.scratch = new Float32Array(0);
     /** @type {Uint32Array | null} */
@@ -75,7 +120,7 @@ class DspChainProcessor extends AudioWorkletProcessor {
       dsp._initialize?.();
       // Memory is fixed-size (ALLOW_MEMORY_GROWTH=0), so this view never detaches.
       this.scratch = new Float32Array(dsp.memory.buffer, dsp.scratch_ptr(), dsp.scratch_floats());
-      const { eqBands, replayGain, limiter, volume, playbackRate, preservePitch } = opts.initial;
+      const { eqBands, replayGain, limiter, volume, playbackRate, preservePitch, rack } = opts.initial;
       eqBands.forEach((b, i) => dsp.set_eq_band(i, b.filterType, b.frequency, b.q, b.gainDb));
       dsp.set_replaygain(replayGain, limiter ? 1 : 0);
       dsp.set_playback_rate(playbackRate, preservePitch ? 1 : 0);
@@ -83,9 +128,17 @@ class DspChainProcessor extends AudioWorkletProcessor {
       // rate), so size the stretcher once, here, outside process().
       const stretchLatencyFrames = dsp.configure_stretch(this.channels, sampleRate);
       const limiterLatencyFrames = dsp.limiter_latency_frames(sampleRate);
+      // The rack's convolver is sized here too (an older cached module has no rack).
+      /** @type {import('./dspChainMessages').DspRackCapacity | null} */
+      let rackCapacity = null;
+      if (typeof dsp.configure_rack === 'function') {
+        rackCapacity = { maxIrFrames: dsp.configure_rack(this.channels, sampleRate), blockFrames: dsp.rack_block_frames() };
+        if (rack) applyRack(dsp, rack);
+      }
       this.volume = volume;
       this.dsp = dsp;
-      this.send({ type: 'ready', stretchLatencyFrames, limiterLatencyFrames });
+      this.hasRack = rackCapacity !== null;
+      this.send({ type: 'ready', stretchLatencyFrames, limiterLatencyFrames, rack: rackCapacity });
     } catch (err) {
       this.send({ type: 'error', message: String(err) });
     }
@@ -155,7 +208,29 @@ class DspChainProcessor extends AudioWorkletProcessor {
         dsp.request_reset();
         this.resetRing();
         break;
+      case 'rack':
+        if (this.hasRack) applyRack(dsp, msg.rack);
+        break;
+      case 'rackIr':
+        this.loadIr(dsp, msg.ir);
+        break;
     }
+  }
+
+  /**
+   * Copy an impulse response into the convolver's staging area and commit it; the audio
+   * thread prepares it over the next blocks and crossfades. A memcpy between quanta.
+   * @param {DspExports} dsp
+   * @param {DspRackIr} ir
+   */
+  loadIr(dsp, ir) {
+    const floats = ir.channels * ir.frames;
+    const ptr = this.hasRack && ir.data.length >= floats ? dsp.rack_ir_stage(ir.channels, ir.frames) : 0;
+    if (ptr) {
+      new Float32Array(dsp.memory.buffer, ptr, floats).set(ir.data.length === floats ? ir.data : ir.data.subarray(0, floats));
+      dsp.rack_ir_commit();
+    }
+    this.send({ type: 'rackIr', id: ir.id, loaded: ptr !== 0 });
   }
 
   /**

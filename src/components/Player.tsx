@@ -94,6 +94,14 @@ export const Player: React.FC = () => {
     };
   }, [engine, isRoomGuestRoute]);
 
+  // The DSP rack (parametric EQ, crossfeed, convolution): the output device's remembered
+  // preset is sent to the dsp-chain worklet before the first graph attaches.
+  useEffect(() => {
+    void import(/* webpackChunkName: "dsp-rack" */ '../audio/rack/rackController')
+      .then(({ startRack }) => startRack())
+      .catch((err: unknown) => console.warn('[rack] could not start', err));
+  }, []);
+
   // Shared playlists and room guests leave nothing behind in localStorage.
   useEffect(
     () => persistPlayerState(engine.clock, store, { position: !isSharedPlaylist, queue: !isSharedPlaylist }),

@@ -25,6 +25,19 @@ interface DspExports {
   loudness_push(numFloats: number): void;
   loudness_momentary(): number;
   loudness_short_term(): number;
+  configure_rack(channels: number, sampleRate: number): number;
+  rack_set_module(position: number, module: number, enabled: number): void;
+  rack_set_peq(count: number, preampDb: number): void;
+  rack_set_peq_band(index: number, type: number, freq: number, q: number, gainDb: number, enabled: number): void;
+  rack_set_crossfeed(cutHz: number, feedDb: number): void;
+  rack_set_convolver(gainDb: number): void;
+  rack_set_ab(bypass: number, trimDb: number): void;
+  rack_commit(): void;
+  rack_ir_stage(channels: number, frames: number): number;
+  rack_ir_commit(): void;
+  rack_ir_pending(): number;
+  rack_ir_loaded(): number;
+  rack_latency_frames(): number;
 }
 
 const wasmBytes = readFileSync(path.resolve(__dirname, '../public/dsp-chain.wasm'));
@@ -124,6 +137,74 @@ function fnv1a(samples: Float32Array): number {
 const NATIVE_GOLDEN_FNV1A = { limiterOff: 0x8da9a21d, limiterOn: 0xb4d8d9ea };
 // ...and these from tests/native/dsp_stretch_golden.cpp (pitch hold).
 const STRETCH_GOLDEN_FNV1A = { unityHold: 0x811867b3, held125: 0x815f2789 };
+// ...and this from tests/native/dsp_rack_golden.cpp abi_scenario() (the rack, through the C ABI).
+const RACK_GOLDEN_FNV1A = 0xc1c63211;
+
+/** dsp_rack_golden.cpp Lcg: uniform in [-0.5, 0.5), as float. */
+function lcg(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return Math.fround((s >>> 8) / 16777216 - 0.5);
+  };
+}
+
+/** dsp_rack_golden.cpp lcg_ir(): planar, exponentially decaying noise. */
+function lcgIr(channels: number, frames: number, seed: number, decay: number): Float32Array {
+  const next = lcg(seed);
+  const out = new Float32Array(channels * frames);
+  const k = Math.fround(decay);
+  for (let c = 0; c < channels; c++) {
+    let d = 1;
+    for (let i = 0; i < frames; i++) {
+      out[c * frames + i] = Math.fround(next() * d);
+      d = Math.fround(d * k);
+    }
+  }
+  return out;
+}
+
+/** dsp_rack_golden.cpp abi_scenario(), through public/dsp-chain.wasm's rack_* exports. */
+function runRackAbiScenario(): Float32Array {
+  const inst = instantiate();
+  const { dsp } = inst;
+  for (let b = 0; b < 8; b++) dsp.set_eq_band(b, 1, 1000, 1, 0);
+  dsp.set_replaygain(1, 0);
+  dsp.set_playback_rate(1, 0);
+  dsp.configure_rack(2, RATE);
+  dsp.request_reset();
+  dsp.set_replaygain(1.5, 1);
+  dsp.rack_set_module(0, 2, 1);
+  dsp.rack_set_module(1, 0, 1);
+  dsp.rack_set_module(2, 1, 1);
+  dsp.rack_set_peq(3, -2.5);
+  dsp.rack_set_peq_band(0, 0, 105, 0.7, 5.5, 1);
+  dsp.rack_set_peq_band(1, 1, 2200, 1.8, -4, 1);
+  dsp.rack_set_peq_band(2, 4, 25, 0.5, 0, 1);
+  dsp.rack_set_crossfeed(650, 9.5);
+  dsp.rack_set_convolver(-3);
+  dsp.rack_commit();
+  const ir = lcgIr(2, 3000, 1234, 0.998);
+  const ptr = dsp.rack_ir_stage(2, 3000);
+  expect(ptr).toBeGreaterThan(0);
+  new Float32Array(dsp.memory.buffer, ptr, ir.length).set(ir);
+  dsp.rack_ir_commit();
+  for (let guard = 0; dsp.rack_ir_pending() && guard < 100_000; guard++) {
+    inst.scratch.fill(0, 0, 256);
+    dsp.process(256, 2, RATE, 1);
+  }
+  dsp.request_reset();
+  const next = lcg(42);
+  const data = new Float32Array(24000 * 2);
+  for (let i = 0; i < data.length; i++) data[i] = next();
+  for (let pos = 0; pos < data.length; pos += 256) {
+    const n = Math.min(256, data.length - pos);
+    inst.scratch.set(data.subarray(pos, pos + n));
+    dsp.process(n, 2, RATE, 0.9);
+    data.set(inst.scratch.subarray(0, n), pos);
+  }
+  return data;
+}
 
 /** dsp_stretch_golden.cpp fresh_chain(): flat EQ, unity gain, stretcher sized for stereo 48 kHz. */
 function freshStretchChain(rate: number, hold: boolean): { dsp: DspExports; scratch: Float32Array } {
@@ -198,11 +279,45 @@ describe('dsp-chain.wasm (dsp_chain.h for the AudioWorklet)', () => {
     ]) {
       expect(names).toContain(name);
     }
-    // standalone-dsp: 6 MiB, growth off (scripts/wasm-flags.sh documents the budget).
+    // standalone-dsp: 10 MiB, growth off (scripts/wasm-flags.sh documents the budget).
     const { dsp } = instantiate();
-    expect(dsp.memory.buffer.byteLength).toBe(6 * 1024 * 1024);
+    expect(dsp.memory.buffer.byteLength).toBe(10 * 1024 * 1024);
     expect(() => dsp.memory.grow(1)).toThrow();
   });
+
+  it('runs the rack through its C ABI bit-identically to the native golden', () => {
+    expect(fnv1a(runRackAbiScenario()).toString(16)).toBe(RACK_GOLDEN_FNV1A.toString(16));
+  }, 30_000);
+
+  it('fits the largest stretcher and the rack in one instance, and runs both', () => {
+    for (const [channels, rate] of [[2, 192000], [8, 48000], [8, 96000], [1, 384000]] as const) {
+      const inst = instantiate();
+      const { dsp } = inst;
+      const stretch = dsp.configure_stretch(channels, rate);
+      // The stretcher's two largest formats (2 ch x 192 kHz, 8 ch x 48 kHz) must still be sized next to the rack.
+      expect(stretch > 0, `stretch at ${channels} ch ${rate} Hz`).toBe(channels * rate <= 384000 && rate <= 192000);
+      const maxIr = dsp.configure_rack(channels, rate);
+      expect(maxIr, `${channels} ch ${rate} Hz`).toBe(Math.floor(131072 / channels / 128) * 128);
+      for (let m = 0; m < 3; m++) dsp.rack_set_module(m, m, 1);
+      dsp.rack_set_peq(16, -3);
+      for (let b = 0; b < 16; b++) dsp.rack_set_peq_band(b, b % 6, 40 * (b + 1), 1, 3, 1);
+      dsp.rack_commit();
+      const ptr = dsp.rack_ir_stage(channels, maxIr);
+      expect(ptr).toBeGreaterThan(0);
+      new Float32Array(dsp.memory.buffer, ptr, channels * maxIr).fill(1 / maxIr);
+      dsp.rack_ir_commit();
+      expect(dsp.rack_ir_stage(channels, maxIr + 1)).toBe(0);
+      if (stretch > 0) dsp.set_playback_rate(1.25, 1);
+      const n = 128 * channels;
+      for (let q = 0; q < 600; q++) {
+        inst.scratch.fill(0.1, 0, n);
+        dsp.process(n, channels, rate, 1);
+      }
+      expect(dsp.rack_ir_loaded()).toBe(1);
+      expect(dsp.rack_latency_frames()).toBe(128);
+      expect(Number.isFinite(inst.scratch[0])).toBe(true);
+    }
+  }, 60_000);
 
   it('pitch hold at 1.0x is bit-identical to bypass, and matches the native stretch golden', () => {
     const input = stereoSine(1250, 3, 0.5);

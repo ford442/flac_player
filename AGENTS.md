@@ -25,7 +25,7 @@ FLAC Player is a high-fidelity audio player web application with a **React/TypeS
 | Build System | Webpack 5 (ts-loader, postcss-loader), ESLint |
 | Audio (Engine) | Worker (`workers/engineWorker.ts`: fetch / Blob reads, WASM FLAC decode, sinc resampling) → deck rings (SharedArrayBuffer + Atomics, or MessagePort chunks) → `engineProcessor.ts` AudioWorklet running the two-deck mixer (`src/engine/engine_mixer.h`) |
 | Audio (Native) | `HTMLAudioElement` → `MediaElementSource` into the same graph (range requests) |
-| Audio (DSP) | `dsp-chain` AudioWorklet running `src/engine/dsp_chain.h` (ReplayGain → pitch hold → EQ → true-peak limiter → volume); one `public/dsp-chain.wasm` for every role |
+| Audio (DSP) | `dsp-chain` AudioWorklet running `src/engine/dsp_chain.h` (ReplayGain → pitch hold → EQ → rack → true-peak limiter → volume); one `public/dsp-chain.wasm` for every role |
 | Visualization | WebGPU API with WGSL shaders |
 | Backend | FastAPI, Pydantic v2, aiocache, httpx, uvicorn |
 | Storage | JSON file persistence (`data/songs/index.json`) |
@@ -52,6 +52,7 @@ flac_player/
 │   │   ├── Player.css          # Shared .track-info / .track-name / .spinner (layout is Tailwind)
 │   │   ├── LibraryView.tsx     # Grid/list library containers
 │   │   ├── library/            # TrackCard, TrackRow, TrackEditor, useTrackEditing
+│   │   ├── rack/               # RackPanel.tsx: the DSP rack in Settings (order, PEQ curve + bands, crossfeed, convolver, A/B)
 │   │   ├── QueuePanel.tsx      # Queue sidebar/panel with drag-to-reorder (~236 lines)
 │   │   ├── StarRating.tsx      # Reusable star rating widget (with trash option)
 │   │   ├── TagInput.tsx        # Autocomplete tag input
@@ -74,7 +75,11 @@ flac_player/
 │   ├── engine/                 # Header-only C++ compiled once into public/dsp-chain.wasm
 │   │   ├── engine_mixer.h      # two-deck mixer: gapless / equal-power crossfade, channel map, sinc varispeed
 │   │   ├── dsp_sinc.h          # Kaiser windowed-sinc converter (worker resampling, mixer varispeed)
-│   │   ├── dsp_chain.h         # ReplayGain → pitch hold → EQ → limiter → volume — the speaker DSP worklet
+│   │   ├── dsp_chain.h         # ReplayGain → pitch hold → EQ → rack → limiter → volume — the speaker DSP worklet
+│   │   ├── dsp_graph.h         # the DSP rack: ordered, bypassable modules, A/B trim (dsp_peq.h, dsp_crossfeed.h, dsp_convolver.h)
+│   │   ├── dsp_peq.h, dsp_biquad.h # 16-band parametric EQ (RBJ biquads, AutoEQ shapes)
+│   │   ├── dsp_crossfeed.h     # bs2b headphone crossfeed
+│   │   ├── dsp_convolver.h     # uniformly partitioned convolution (Signalsmith Linear RealFFT, fixed IR budget)
 │   │   ├── dsp_stretch.h       # pitch hold (Signalsmith Stretch, pinned in scripts/dsp-third-party.sh)
 │   │   ├── dsp_limiter.h       # true-peak look-ahead limiter (4× oversampled, channel-linked per frame)
 │   │   ├── dsp_fft.h           # fft_spectrum CPU golden (f32 Stockham, wasm SIMD)
@@ -83,7 +88,8 @@ flac_player/
 │   │   └── dsp_wasm_entry.cpp  # C exports over src/engine/*.h -> public/dsp-chain.wasm (scripts/build-dsp-wasm.sh)
 │   ├── workers/
 │   │   ├── engineWorker.ts     # engine worker: reads, FLAC decode, conversion, deck ring writes
-│   │   └── libraryScanWorker.ts
+│   │   ├── libraryScanWorker.ts
+│   │   └── rackWorker.ts       # DSP rack jobs: IR WAV decode + resample, loudness match (its own dsp-chain.wasm)
 │   ├── shaders/
 │   │   ├── waveform.ts         # WGSL shader for ShaderGUI
 │   │   └── waveform.wgsl       # ShaderGUI WGSL source of truth (layout tokens injected by waveform.ts)
@@ -98,6 +104,7 @@ flac_player/
 │   │   ├── wasmFft.ts          # main-thread dsp_fft.h (dsp-chain.wasm `fft_spectrum`)
 │   │   ├── worklets/           # engineProcessor.ts (bundled), dspChainProcessor.js (static, @ts-check)
 │   │   ├── engine/             # EngineBackend.ts (default output), engineRing.ts, engineMessages.ts, engineWasm.ts
+│   │   ├── rack/               # DSP rack: rackPreset.ts (versioned preset), rackController.ts, autoEq.ts, rackIr.ts, loudnessMatch.ts, rackStore.ts (Dexie)
 │   │   └── backends/           # BaseAudioBackend.ts, NativeStreamingBackend.ts (one <audio> per track)
 │   ├── player/                 # PlaybackEngine (backend lifecycle, load tokens, queue cursor, clock), zustand store, selectors, persistence (#258)
 │   ├── hooks/
@@ -238,8 +245,8 @@ Switching outputs reloads the current track at `clock.now()` on the new output.
 
 ### WASM memory
 `public/dsp-chain.wasm` is one module with one instance per role (speaker chain, engine mixer, each worker
-converter, main-thread analysis, the track analysis worker's loudness meter). Its memory is fixed at 6 MiB with growth off, so views over it never go
-stale; only `configure_stretch` (worklet constructor) allocates. PCM never lives in WASM memory beyond a
+converter, main-thread analysis, the track analysis worker's loudness meter, the rack worker). Its memory is fixed at 10 MiB with growth off, so views over it never go
+stale; only `configure_stretch` and `configure_rack` (worklet constructor) allocate. PCM never lives in WASM memory beyond a
 render quantum: the rings are JS `SharedArrayBuffer`s (or transferred chunks).
 
 ### Track analysis (#295)
@@ -251,6 +258,15 @@ tracks, and for everything after "Analyze whole library" in Settings. Results li
 `analysis` / `analysisData` tables and are merged into rows by `catalog/trackAnalysis.ts` (host fields win;
 ReplayGain 2.0 gains are derived only when neither the host nor the file has ReplayGain). The worker holds while
 a track loads and after an engine underrun, and keeps to half a core while one plays. See CLAUDE.md.
+
+### DSP rack (listening studio)
+Settings → **DSP rack**: a 16-band parametric EQ (AutoEQ `ParametricEQ.txt` import / export), bs2b
+headphone crossfeed and a partitioned convolver (IR WAV import), in any order, between the tone EQ and the
+limiter (`src/engine/dsp_graph.h`). Everything off is bit-exact; A/B bypasses the rack at matched loudness
+(pink noise through the rack in `workers/rackWorker.ts`, BS.1770-4 integrated). Presets and IRs live in the
+catalog's `rackPresets` / `impulseResponses` tables (Dexie v3); the current preset is remembered per output
+device (`state` key `rack:device:<sinkId>`). Without the WASM chain the rack is disabled and Settings says
+why. Details, budgets and the FFT decision record: `docs/AUDIO_BACKENDS.md` → DSP rack.
 
 ### Cross-Origin Isolation Requirements
 The application sends these headers so SharedArrayBuffer is available:
@@ -408,7 +424,7 @@ password, superseded by `scripts/deploy.py`'s bundle-upload flow) has been remov
 1. **Native streaming** plays URLs only (no local files, no crossfade); the engine plays both and needs CORS + range support for seeks.
 2. **Test coverage**: Vitest unit tests (`queueUtils`, `playbackEngine`, `rendererSelection`) + Playwright smoke suite + a real decode→playback→analyser integration harness (`tests/browser/audioPipeline.test.ts`, shipped via [#196](https://github.com/ford442/flac_player/issues/196))
 3. **WASM Build**: `scripts/build-dsp-wasm.sh` (`npm run build:wasm`) builds `public/dsp-chain.wasm`; `npm run verify:wasm` checks artifact freshness in CI
-4. **Memory Constraints**: `dsp-chain.wasm` memory is a fixed 6 MiB. Each deck ring holds 16 s (capped at 16 MiB); FLAC never takes a whole-file path.
+4. **Memory Constraints**: `dsp-chain.wasm` memory is a fixed 10 MiB (4.5 MiB stretcher + 3.53 MiB rack convolver heap). Each deck ring holds 16 s (capped at 16 MiB); FLAC never takes a whole-file path.
 5. **Shader-to-CSS layout**: Knob/LED UVs live in `src/visuals/waveformContract.ts`. Changing CSS layout requires updating that contract once (both GPU shaders inject it).
 
 ## Commit & PR Conventions

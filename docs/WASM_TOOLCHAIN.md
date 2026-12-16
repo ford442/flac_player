@@ -61,7 +61,7 @@ means rebuilding the graphs and committing their artifacts and `*.sha256`.
 
 | Profile | Script | Output | Codegen | Heap |
 |---|---|---|---|---|
-| `standalone-dsp` (speaker DSP, pitch hold, engine mixer, sinc converter, FFT, loudness) | `scripts/build-dsp-wasm.sh`, `scripts/test-dsp-golden.sh` | `public/dsp-chain.*` | `-O3 -DNDEBUG -msimd128 -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics` | 6 MiB fixed (`STANDALONE_WASM`, no growth; budget next to the constant), 64 KiB stack |
+| `standalone-dsp` (speaker DSP, pitch hold, DSP rack, engine mixer, sinc converter, FFT, loudness) | `scripts/build-dsp-wasm.sh`, `scripts/test-dsp-golden.sh` | `public/dsp-chain.*` | `-O3 -DNDEBUG -msimd128 -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics` | 10 MiB fixed (`STANDALONE_WASM`, no growth; budget next to the constant), 64 KiB stack |
 | `projectm` (video host) | `scripts/build-projectm-wasm.sh` | `public/projectm/projectm-host.*` | `-O2` | 16 MiB initial (default), growth, **256 MiB max** |
 
 `npm run test:dsp-golden` compiles `tests/native/*_golden.cpp` with the

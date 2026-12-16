@@ -9,6 +9,7 @@ import { useActions } from '../PlayerActionsContext';
 import { useSettings, useTransport } from '../../player/selectors';
 import { OutputModeOptions } from './OutputModeOptions';
 import { TrackAnalysisPanel } from '../TrackAnalysisPanel';
+import { RackPanel } from '../rack/RackPanel';
 import {
   isCompatibilityVisualizerEnabled,
   setCompatibilityVisualizer,
@@ -78,6 +79,9 @@ export const PlayerFallbackSettingsTab: React.FC<PlayerFallbackSettingsTabProps>
             onReplayGainUntaggedPreampChange={setReplayGainUntaggedPreampDb}
             latencyMode={latencyMode} onLatencyModeChange={setLatencyMode}
             audioOutput={audioOutput} />
+        </div>
+        <div className="bg-white/5 rounded-xl p-5 border border-white/10">
+          <RackPanel deviceLabel={audioOutput.deviceId ? audioOutput.deviceLabel : ''} />
         </div>
         <div className="bg-white/5 rounded-xl p-5 border border-white/10 space-y-3">
           <label htmlFor={`${id}-engine`} className="block text-xs font-semibold uppercase tracking-wider text-gray-400">Audio Engine</label>

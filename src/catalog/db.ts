@@ -122,6 +122,31 @@ export interface CatalogStateRow {
   value: unknown;
 }
 
+/** A named DSP rack preset (src/audio/rack/rackPreset.ts; `preset` is normalized on read). */
+export interface CatalogRackPreset {
+  id: string;
+  name: string;
+  preset: unknown;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/**
+ * An imported impulse response at its own rate: planar f32, `channels` × `frames`
+ * (src/audio/rack/rackIr.ts). The rack controller prepares it for the context rate.
+ */
+export interface CatalogImpulseResponse {
+  id: string;
+  name: string;
+  sampleRate: number;
+  channels: number;
+  frames: number;
+  data: ArrayBuffer;
+  /** Frames dropped at import (longer than the stored cap). */
+  truncatedFrames: number;
+  createdAt: number;
+}
+
 export class CatalogDb extends Dexie {
   tracks!: Table<CatalogTrack, [string, string]>;
   albums!: Table<CatalogAlbum, string>;
@@ -133,6 +158,8 @@ export class CatalogDb extends Dexie {
   state!: Table<CatalogStateRow, string>;
   analysis!: Table<CatalogAnalysis, [string, string]>;
   analysisData!: Table<CatalogAnalysisData, [string, string]>;
+  rackPresets!: Table<CatalogRackPreset, string>;
+  impulseResponses!: Table<CatalogImpulseResponse, string>;
 
   /** The IndexedDB factory this catalog opens on (legacy imports read other databases from it). */
   readonly factory: IDBFactory | undefined;
@@ -155,6 +182,12 @@ export class CatalogDb extends Dexie {
     this.version(2).stores({
       analysis: '[source+sourceId]',
       analysisData: '[source+sourceId]',
+    });
+    // DSP rack: named presets and imported impulse responses. The per-output-device
+    // preset lives in `state` (`rack:device:<sinkId>`).
+    this.version(3).stores({
+      rackPresets: 'id, name, updatedAt',
+      impulseResponses: 'id, name, createdAt',
     });
   }
 }

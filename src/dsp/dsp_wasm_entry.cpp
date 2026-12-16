@@ -6,12 +6,14 @@
 // (mixer_*, engine processor worklet) and the fixed-ratio sinc converter of
 // src/engine/dsp_sinc.h (converter_*, engine worker).
 //
-// ReplayGain + pre-amp -> pitch hold -> EQ -> true-peak limiter -> volume for
-// every backend. No pthread; each instance has one calling thread, so the
+// ReplayGain + pre-amp -> pitch hold -> EQ -> rack (src/engine/dsp_graph.h:
+// parametric EQ, crossfeed, convolution; rack_*) -> true-peak limiter -> volume
+// for every backend. No pthread; each instance has one calling thread, so the
 // atomics in DspParams are uncontended. An instance has one role: the speaker
 // chain worklet (process, stretch), a main-thread analysis instance
-// (fft_spectrum, loudness_*), the track analysis worker (program_*), the engine processor's mixer (mixer_*) or the
-// engine worker's converters (converter_*). One module keeps dsp_chain.h
+// (fft_spectrum, loudness_*), the track analysis worker (program_*), the engine processor's mixer (mixer_*), the
+// engine worker's converters (converter_*), or the rack worker (src/workers/rackWorker.ts:
+// converter_* to resample impulse responses, process + program_* to loudness-match A/B). One module keeps dsp_chain.h
 // compiled once; a role's statics are idle in the others.
 
 #include <emscripten/emscripten.h>
@@ -74,6 +76,104 @@ int configure_stretch(int channels, int sampleRate) {
  */
 EMSCRIPTEN_KEEPALIVE
 int limiter_latency_frames(int sampleRate) { return dsp_limiter_latency_frames(sampleRate); }
+
+// --- DSP rack (src/engine/dsp_graph.h) ------------------------------------------
+// The C side of the versioned preset object (src/audio/rack/rackPreset.ts): the
+// worklet calls the setters for one preset, then rack_commit(); the next quantum
+// applies the whole snapshot. Impulse responses arrive through rack_ir_stage().
+
+/**
+ * Size the rack for the processor's fixed format. With configure_stretch, the only
+ * calls that allocate (the convolver's IR slots, delay line and staging, 28 bytes per
+ * channel-tap); the worklet makes it from its constructor. Returns the IR taps per
+ * channel the convolver holds.
+ */
+EMSCRIPTEN_KEEPALIVE
+int configure_rack(int channels, int sampleRate) { return dsp_rack_configure(g_dspRack, channels, sampleRate); }
+
+/** Frames the convolver delays the output while it runs (its block). */
+EMSCRIPTEN_KEEPALIVE
+int rack_block_frames() { return DSP_CONV_BLOCK; }
+
+/** Frames the rack delays the output right now. */
+EMSCRIPTEN_KEEPALIVE
+int rack_latency_frames() { return dsp_rack_latency_frames(g_dspRack); }
+
+/** 1 while some module runs or the A/B trim is not unity. */
+EMSCRIPTEN_KEEPALIVE
+int rack_active() { return dsp_rack_active(g_dspRack) ? 1 : 0; }
+
+/** Module `module` (DspRackModule) runs at `position` of the order, on or off. */
+EMSCRIPTEN_KEEPALIVE
+void rack_set_module(int position, int module, int enabled) {
+    DspRackSettings& s = dsp_rack_settings(g_dspRack);
+    if (position >= 0 && position < DSP_RACK_MODULES) s.order[position] = module;
+    if (module >= 0 && module < DSP_RACK_MODULES) s.enabled[module] = enabled != 0;
+}
+
+/** Parametric EQ: band count (<= 16) and pre-amp (dB). */
+EMSCRIPTEN_KEEPALIVE
+void rack_set_peq(int count, double preampDb) {
+    DspRackSettings& s = dsp_rack_settings(g_dspRack);
+    s.peqCount = std::max(0, std::min(count, DSP_PEQ_MAX_BANDS));
+    s.peqPreampDb = preampDb;
+}
+
+/** One band: DspPeqType, Hz, Q, dB (ignored by low-pass, high-pass and notch), on / off. */
+EMSCRIPTEN_KEEPALIVE
+void rack_set_peq_band(int index, int type, double freq, double q, double gainDb, int enabled) {
+    if (index < 0 || index >= DSP_PEQ_MAX_BANDS) return;
+    const int t = type >= 0 && type < DSP_PEQ_TYPE_COUNT ? type : DSP_PEQ_PEAK;
+    dsp_rack_settings(g_dspRack).peq[index] = DspPeqBand{t, freq, q, gainDb, enabled != 0};
+}
+
+/** Crossfeed cut frequency (300..2000 Hz) and feed level (1..15 dB). */
+EMSCRIPTEN_KEEPALIVE
+void rack_set_crossfeed(double cutHz, double feedDb) {
+    DspRackSettings& s = dsp_rack_settings(g_dspRack);
+    s.crossfeedHz = cutHz;
+    s.crossfeedFeedDb = feedDb;
+}
+
+/** Convolver output gain (dB). */
+EMSCRIPTEN_KEEPALIVE
+void rack_set_convolver(double gainDb) { dsp_rack_settings(g_dspRack).convolverGainDb = gainDb; }
+
+/** A/B: bypass every module and play the trim gain (dB) instead. */
+EMSCRIPTEN_KEEPALIVE
+void rack_set_ab(int bypass, double trimDb) {
+    DspRackSettings& s = dsp_rack_settings(g_dspRack);
+    s.ab = bypass != 0;
+    s.abTrimDb = trimDb;
+}
+
+/** Apply the settings written since the last commit, as one snapshot, at the next quantum. */
+EMSCRIPTEN_KEEPALIVE
+void rack_commit() { dsp_rack_commit(g_dspRack); }
+
+/**
+ * Where to write the next impulse response: planar f32, `channels` x `frames` (1 channel,
+ * or up to the processor's). 0 when it does not fit (rack_ir_max_frames). Call
+ * rack_ir_commit() after writing; the audio thread prepares it over the next blocks and
+ * crossfades from the previous IR.
+ */
+EMSCRIPTEN_KEEPALIVE
+float* rack_ir_stage(int channels, int frames) { return dsp_conv_stage(g_dspRack.conv, channels, frames); }
+
+EMSCRIPTEN_KEEPALIVE
+void rack_ir_commit() { dsp_conv_commit(g_dspRack.conv); }
+
+/** 1 while a committed IR is still being prepared. */
+EMSCRIPTEN_KEEPALIVE
+int rack_ir_pending() { return dsp_conv_pending(g_dspRack.conv) ? 1 : 0; }
+
+/** 1 once an IR is loaded. */
+EMSCRIPTEN_KEEPALIVE
+int rack_ir_loaded() { return dsp_conv_has_ir(g_dspRack.conv) ? 1 : 0; }
+
+/** IR taps per channel the configured convolver holds (0 before configure_rack). */
+EMSCRIPTEN_KEEPALIVE
+int rack_ir_max_frames() { return g_dspRack.configured ? g_dspRack.maxIrFrames : 0; }
 
 /** 1 while the stretched signal is (part of) the output. */
 EMSCRIPTEN_KEEPALIVE

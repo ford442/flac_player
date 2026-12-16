@@ -202,7 +202,7 @@ In-app ProjectMHost OR postMessage / BroadcastChannel('projectm-audio')
 ### AudioContextManager (`src/audio/AudioContextManager.ts`)
 
 - Single shared `AudioContext`
-- Speaker DSP (ReplayGain + pre-amp → pitch hold → 5-band EQ → true-peak limiter → volume) in the `dsp-chain` AudioWorklet: `src/engine/dsp_chain.h` (+ `dsp_limiter.h`, `dsp_stretch.h`) compiled to `public/dsp-chain.wasm`; a `GainNode` / `EQChain.ts` / `LimiterNode.ts` are the fallback (see `docs/AUDIO_BACKENDS.md` → Speaker-path DSP)
+- Speaker DSP (ReplayGain + pre-amp → pitch hold → 5-band EQ → rack → true-peak limiter → volume) in the `dsp-chain` AudioWorklet: `src/engine/dsp_chain.h` (+ `dsp_limiter.h`, `dsp_stretch.h`, the rack's `dsp_graph.h`: parametric EQ, crossfeed, convolver) compiled to `public/dsp-chain.wasm`; a `GainNode` / `EQChain.ts` / `LimiterNode.ts` are the fallback (see `docs/AUDIO_BACKENDS.md` → Speaker-path DSP)
 - Analyser policy (`fftSize`, smoothing, dB range) set explicitly from `analyserPolicy.ts`
 - Application-lifetime device: backends connect/disconnect sources and never `suspend()` it
 - `connectInput()` / `connectVisualizerFeed()` routing
@@ -213,7 +213,7 @@ In-app ProjectMHost OR postMessage / BroadcastChannel('projectm-audio')
 Header-only C++ in the same `public/dsp-chain.wasm` as the speaker chain (one module, one compile of
 `dsp_chain.h`, one instance per role). The mixer works in source time (gapless joins, equal-power
 crossfade, channel map), then plays varispeed through the windowed sinc. The worker's converters are
-instances of the same module. Memory is fixed at 6 MiB; there is no SDL audio device, second context, or
+instances of the same module. Memory is fixed at 10 MiB; there is no SDL audio device, second context, or
 ScriptProcessor.
 
 ### Analysis ring (`src/audio/analysisRing.ts`)

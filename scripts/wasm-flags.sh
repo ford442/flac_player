@@ -18,7 +18,7 @@
 #   standalone-dsp  public/dsp-chain.*: -O3 -DNDEBUG -msimd128, C++17 without
 #                   exceptions/RTTI, -fno-threadsafe-statics, STANDALONE_WASM (empty import
 #                   object so the worklets and the engine worker instantiate the raw .wasm),
-#                   6 MiB memory, growth off, 64 KiB stack. It is the only build of
+#                   10 MiB memory, growth off, 64 KiB stack. It is the only build of
 #                   src/engine/*.h: the speaker DSP chain, the engine's two-deck mixer and its
 #                   sinc converters, each role in its own instance of the one module.
 #   projectm        public/projectm/projectm-host.*: -O2 (not on the audio callback; do not
@@ -59,19 +59,28 @@ wasm_profile() {
       [[ "$debug" -eq 0 ]] || { echo "wasm_profile: standalone-dsp has no --debug" >&2; return 1; }
       WASM_CODEGEN_FLAGS=("${opt[@]}" "${audio_cc[@]}" "${warn[@]}" -fno-threadsafe-statics)
       # Memory budget (growth stays off, so this is all the module ever has):
-      #   ~1.05 MiB static data (scratch, FFT tables, the stretch stage's input copy, and
+      #   ~1.31 MiB static data (scratch, FFT tables, the stretch stage's input copy,
       #        ~0.35 MiB for the engine: engine_mixer.h deck windows + history, the two
-      #        dsp_sinc.h converters and the sinc table)
+      #        dsp_sinc.h converters and the sinc table, and ~0.03 MiB for the rack's
+      #        parametric EQ, crossfeed and dry buffer; the shipped module's stack top,
+      #        i.e. its heap base, is at 1.37 MiB)
       #   0.06 MiB stack
       #   4.50 MiB heap for the pitch-hold stretcher (dsp_stretch.h DSP_STRETCH_HEAP_BUDGET;
       #        the stretch golden measures 3.74 MiB at its largest format, stereo 192 kHz,
-      #        and 0.9 MiB at stereo 48 kHz). Nothing else allocates.
-      #   = 5.6 MiB, rounded up to 6 MiB. Main-thread analysis instances (FFT, loudness)
-      #   get the same memory and never touch the heap. Raise this with the budget; do
-      #   not turn growth on (the worklet's views over memory must never detach).
+      #        and 0.9 MiB at stereo 48 kHz).
+      #   3.53 MiB heap for the rack's convolver (dsp_convolver.h DSP_CONV_HEAP_BUDGET:
+      #        28 bytes per channel-tap x DSP_CONV_MAX_CHANNEL_TAPS = 131072 at any rate,
+      #        plus the FFT tables and block buffers; stereo holds a 65536-tap IR; the rack
+      #        golden measures 3.52 MiB at 8 channels). Nothing else allocates.
+      #   = 9.4 MiB, rounded up to 10 MiB (tests/dspChainWasm.test.ts sizes both at their
+      #   largest formats in one instance of public/dsp-chain.wasm). Only the dsp-chain worklet sizes the stretcher
+      #   and the rack (configure_stretch / configure_rack from its constructor; the rack
+      #   worker sizes a rack for loudness matching). Analysis and engine instances get the
+      #   same memory and never touch those pages. Raise this with the budgets; do not turn
+      #   growth on (the worklet's views over memory must never detach).
       WASM_LINK_FLAGS=(
         -s STANDALONE_WASM=1 --no-entry
-        -s INITIAL_MEMORY="$(_wasm_mib 6)"
+        -s INITIAL_MEMORY="$(_wasm_mib 10)"
         -s ALLOW_MEMORY_GROWTH=0
         -s STACK_SIZE=65536
         -s MODULARIZE=1
