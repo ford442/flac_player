@@ -21,10 +21,10 @@ Last updated: December 2026
 | Feature | Entry point |
 |---------|-------------|
 | Player orchestration | `src/components/Player.tsx` |
-| Playback engine + store | `src/player/PlaybackEngine.ts`, `src/player/playerStore.ts`, `src/player/selectors.ts` |
+| Playback engine + store | `src/player/PlaybackEngine.ts` (+ `loadPipeline.ts`, `queueCursor.ts`, `outputSwitch.ts`), `src/player/playerStore.ts`, `src/player/selectors.ts` |
 | Backend factory | `src/audio/createAudioBackend.ts` |
-| Engine output (default) | `src/audio/engine/EngineBackend.ts` (control), `src/workers/engineWorker.ts` (reads, decode, conversion), `src/audio/worklets/engineProcessor.ts` (mixer) |
-| Engine rings / messages | `src/audio/engine/engineRing.ts` (SAB + Atomics, MessagePort chunks), `src/audio/engine/engineMessages.ts` |
+| Engine output (default) | `src/audio/engine/EngineBackend.ts` (control; + `engineInstance.ts`, `engineSources.ts`, `deckBook.ts`, `preloadScheduler.ts`), `src/workers/engineWorker.ts` (reads, decode, conversion), `src/audio/worklets/engineProcessor.ts` (mixer) |
+| Engine rings / messages | `src/audio/engine/engineRing.ts` (SAB + Atomics, MessagePort chunks), `src/audio/engine/engineProtocol.ts` |
 | Engine C++ | `src/engine/engine_mixer.h` (two decks, gapless, crossfade, varispeed), `src/engine/dsp_sinc.h` (converter) |
 | Native streaming | `src/audio/backends/NativeStreamingBackend.ts` |
 | projectM PCM feed | `createProjectMPCMFeed` (`src/utils/projectMBridge.ts`), an analysis-ring reader |

@@ -231,9 +231,7 @@ double loudness_short_term() { return dsp_loudness_short_term(g_loudness); }
 
 // Whole-file measurement for the track analysis worker (src/analysis/programMeter.ts):
 // gated integrated loudness, loudness range, sample and true peak. Its two histograms
-// are 0.12 MiB of static data in every instance; with them the module's static data
-// is ~1.28 MiB (stack pointer at 1408992), which leaves the stretcher's 4.5 MiB heap
-// budget (wasm-flags.sh standalone-dsp) ~0.15 MiB of the fixed 6 MiB.
+// are 0.12 MiB of static data in every instance (see the memory budget at the end).
 static DspLoudnessProgram g_program;
 
 /** Start measuring a file with this interleave and rate. */
@@ -394,3 +392,23 @@ int converter_pull(int slot, int maxFrames) {
 
 }
 
+// --- memory budget (scripts/wasm-flags.sh standalone-dsp) ---------------------------
+// The module's memory is fixed (growth off): static data, the stack and the two heap
+// users must all fit. A budget that does not is a compile error here.
+
+#if !defined(DSP_WASM_MEMORY_BYTES) || !defined(DSP_WASM_STACK_BYTES)
+#error "compile with the standalone-dsp profile (scripts/wasm-flags.sh)"
+#endif
+
+/** Static data (BSS, tables, constants); the shipped module uses about 1340 KiB. */
+constexpr size_t DSP_WASM_STATIC_BUDGET = (size_t)1408 * 1024;
+
+// The large static objects. What they leave of the budget is for constants and libc.
+static_assert(sizeof g_scratch + sizeof g_fftOut + sizeof g_dspParams + sizeof g_dspState + sizeof g_dspFft
+                      + sizeof g_dspRack + sizeof g_dspLimiter + sizeof g_dspSincTable + sizeof g_dspStretch
+                      + sizeof g_loudness + sizeof g_program + sizeof g_mixer + sizeof g_converters
+                  <= DSP_WASM_STATIC_BUDGET,
+              "static data is over DSP_WASM_STATIC_BUDGET");
+static_assert(DSP_WASM_STATIC_BUDGET + DSP_WASM_STACK_BYTES + DSP_STRETCH_HEAP_BUDGET + DSP_CONV_HEAP_BUDGET
+                  <= DSP_WASM_MEMORY_BYTES,
+              "static data, stack and heap budgets exceed the module's fixed memory");

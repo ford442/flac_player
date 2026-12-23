@@ -59,7 +59,7 @@ extern "C" unsigned char __heap_base;
 /** Fraction of a render quantum's duration the full rack may take at 96 kHz stereo. */
 constexpr double RACK_BUDGET_FRACTION = 0.30;
 /** scripts/wasm-flags.sh standalone-dsp INITIAL_MEMORY. */
-constexpr long MODULE_MEMORY = 10L * 1024 * 1024;
+constexpr long MODULE_MEMORY = DSP_WASM_MEMORY_BYTES;
 
 static int g_failures = 0;
 #define EXPECT(cond, ...)                                    \
@@ -285,6 +285,8 @@ static void heap_budget() {
     std::printf("rack heap peak %.1f KiB at %d ch (budget %.1f KiB)\n", worst / 1024.0, worstChannels,
                 DSP_CONV_HEAP_BUDGET / 1024.0);
     EXPECT(worst <= (long)DSP_CONV_HEAP_BUDGET, "rack heap %ld > budget %zu", worst, DSP_CONV_HEAP_BUDGET);
+    // What dsp_convolver.h's static_assert checks against the budget must bound the measurement.
+    EXPECT(worst <= (long)dsp_conv_peak_heap_bytes(), "rack heap %ld > computed peak %zu", worst, dsp_conv_peak_heap_bytes());
     // Both allocators at their caps, plus this binary's static data, fit the fixed memory.
     const long heapBase = (long)(uintptr_t)&__heap_base;
     const long total = heapBase + (long)DSP_STRETCH_HEAP_BUDGET + (long)DSP_CONV_HEAP_BUDGET;

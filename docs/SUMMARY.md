@@ -41,7 +41,7 @@ flac_player/
 ├── src/
 │   ├── components/       Player, LibraryView, QueuePanel, ShaderGUI, VisualizerShell, ProjectMHost
 │   ├── audio/            createAudioBackend, AudioContextManager, EQChain, analysisRing, mediaProbe
-│   │   ├── engine/       EngineBackend (default output), engine rings / messages / WASM loader
+│   │   ├── engine/       EngineBackend (default output), engine rings / protocol / WASM loader
 │   │   └── backends/     BaseAudioBackend + NativeStreamingBackend
 │   ├── engine/           engine_mixer.h, dsp_sinc.h, dsp_chain.h … (C++ → public/dsp-chain.wasm)
 │   ├── workers/          engineWorker (reads, FLAC decode, conversion), libraryScanWorker

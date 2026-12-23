@@ -11,30 +11,22 @@
 //   4. 'ended' counts only from the live backend while its track is loaded.
 //   5. The clock lives here; persistence and rAF readers sample `clock.now()`.
 //   6. Only library tracks reach library endpoints (`recordPlay`).
+//
+// This class is the façade. Its parts: loadPipeline.ts (rule 2), queueCursor.ts (queue
+// edits, next / previous, the preloaded successor) and outputSwitch.ts (the live
+// backend, output and listening-room switching).
 
-import type { AudioBackend, AudioBackendCapabilities, AudioOutputMode, AudioPlaybackState, AudioSource, DecodedPcmView, SyncClock } from '../types/audio';
+import type { AudioBackend, AudioBackendCapabilities, AudioOutputMode, AudioPlaybackState, DecodedPcmView, SyncClock } from '../types/audio';
 import type { PlaylistTrack } from '../types/library';
 import type { RepeatMode } from '../storage/queueStorage';
 import { isGaplessActive, type GaplessSettings, type TrackTransitionEvent } from '../types/gapless';
 import type { ReplayGainSettings } from '../utils/replayGain';
 import { DEFAULT_GAPLESS_MODE, DEFAULT_CROSSFADE_MS } from '../types/gapless';
 import { DEFAULT_REPLAYGAIN_MODE } from '../utils/replayGain';
-import { abortError, isAbortError } from '../utils/abort';
+import { isAbortError } from '../utils/abort';
 import { applyReplayGainToPlayer } from '../hooks/useReplayGainApplication';
 import { hasReplayGainMetadata } from '../utils/replayGain';
-import { isLibraryTrack, trackSource } from '../types/track';
-import {
-  addTrackToQueue,
-  getNextQueueIndex,
-  getNextQueueTrack,
-  getPreviousQueueIndex,
-  insertTrackNextForPlayback,
-  playNextTrack,
-  queueTrackForPlayback,
-  removeFromQueue,
-  reorderQueueIndex,
-  reorderQueueItem,
-} from '../utils/queueUtils';
+import { isLibraryTrack } from '../types/track';
 import {
   notify,
   patchClock,
@@ -47,9 +39,11 @@ import {
   type TransportState,
 } from './playerStore';
 import { canTransition, hasLoadedTrack, type TransportStatus } from './transport';
+import { LoadPipeline, loadIntoBackend } from './loadPipeline';
+import { OutputSwitch, type ListeningSyncMode, type ResumePoint } from './outputSwitch';
+import { QueueCursor } from './queueCursor';
 
-/** Listening-room role: any role plays through the native output (its clock); a guest never advances on its own. */
-export type ListeningSyncMode = 'off' | 'host' | 'guest';
+export type { ListeningSyncMode };
 
 export interface LoadOptions {
   /** Start playback once loaded (default true). */
@@ -128,13 +122,6 @@ interface ClockSample {
   at: number;
 }
 
-interface QueueEntry {
-  index: number;
-  track: PlaylistTrack;
-}
-
-const superseded = () => abortError('Superseded by a newer load');
-
 export { isAbortError };
 
 function errorMessage(err: unknown, fallback: string): string {
@@ -171,20 +158,13 @@ export class PlaybackEngine {
   /** Honest position: the last backend report, extrapolated while playing. */
   readonly clock = { now: (): number => this.clockNow() };
 
-  private backend: AudioBackend | null = null;
-  private backendMode: AudioOutputMode | null = null;
-  /** The mode of the backend being created (or live). */
-  private requestedMode: AudioOutputMode | null = null;
-  private backendReady: Promise<AudioBackend | null> = Promise.resolve(null);
-  private backendSeq = 0;
   /** Last analyser handed out; a new node bumps `graphGeneration` so readers re-fetch. */
   private analyser: AnalyserNode | null = null;
-  /** Serializes backend loads so a slow, superseded load cannot finish last. */
-  private backendQueue: Promise<unknown> = Promise.resolve();
-
-  private loadToken = 0;
-  private loadAbort: AbortController | null = null;
+  private readonly pipeline = new LoadPipeline();
   private autoplayPending = false;
+
+  private readonly output: OutputSwitch;
+  private readonly cursor: QueueCursor;
 
   private sample: ClockSample = { position: 0, duration: 0, playing: false, at: 0 };
   private lastClockPublish = -Infinity;
@@ -192,11 +172,6 @@ export class PlaybackEngine {
   private rate = 1;
 
   private audio: EngineAudioSettings = DEFAULT_ENGINE_AUDIO;
-  private syncMode: ListeningSyncMode = 'off';
-  private preloaded: QueueEntry | null = null;
-  /** Ends the in-flight preload requests when the successor changes or playback stops. */
-  private preloadAbort: AbortController | null = null;
-  private pendingLocalFiles: File[] = [];
   private restoreVolume = 1;
 
   private attachments = 0;
@@ -206,6 +181,29 @@ export class PlaybackEngine {
 
   constructor(readonly store: PlayerStore, private readonly deps: EngineDeps) {
     this.restoreVolume = store.getState().settings.volume || 1;
+    this.cursor = new QueueCursor(store, deps, () => this.backend);
+    this.output = new OutputSwitch(store, {
+      createBackend: (mode) => deps.createBackend(mode),
+      isRunning: () => this.running,
+      wire: (backend) => this.wireBackend(backend),
+      wired: (backend) => {
+        patchTransport(store, { capabilities: backend.getCapabilities() });
+        this.refreshAnalyser(true);
+      },
+      unwire: () => this.cursor.clearPreloaded(),
+      resumePoint: () => this.resumePoint(),
+      halt: () => {
+        this.pipeline.cancel();
+        this.forceStatus('idle', { loadingTrackId: undefined, playbackPath: null });
+      },
+      resume: (point) => { void this.load(point.track, { ...point, restorePosition: false, silent: true }); },
+      addLocalFiles: (files) => { void this.addLocalFiles(files); },
+    });
+  }
+
+  /** The live backend (null while one is being created). */
+  private get backend(): AudioBackend | null {
+    return this.output.backend;
   }
 
   // ---------------------------------------------------------------------------
@@ -243,12 +241,7 @@ export class PlaybackEngine {
       }),
       this.deps.attachVisualizerFeed(),
     );
-    this.createBackend(this.effectiveMode());
-  }
-
-  /** The user's output, except in a listening room: rooms play natively for the `<audio>` clock. */
-  private effectiveMode(): AudioOutputMode {
-    return this.syncMode === 'off' ? this.store.getState().settings.outputMode : 'native';
+    this.output.create();
   }
 
   dispose(): void {
@@ -256,10 +249,8 @@ export class PlaybackEngine {
     this.running = false;
     this.cleanups.forEach((fn) => fn());
     this.cleanups = [];
-    this.cancelLoad();
-    this.backendSeq += 1;
-    this.backendReady = Promise.resolve(null);
-    this.teardownBackend();
+    this.pipeline.cancel();
+    this.output.release();
     patchTransport(this.store, { status: 'idle', loadingTrackId: undefined });
     this.deps.setPlaybackActive(false);
   }
@@ -274,30 +265,7 @@ export class PlaybackEngine {
   // Backend
   // ---------------------------------------------------------------------------
 
-  /** The only path that constructs a backend: start() and setOutputMode(). */
-  private createBackend(mode: AudioOutputMode): void {
-    const seq = ++this.backendSeq;
-    this.requestedMode = mode;
-    this.teardownBackend();
-    this.backendReady = this.deps.createBackend(mode).then(async (backend) => {
-      if (seq !== this.backendSeq) {
-        backend.destroy();
-        return null;
-      }
-      this.wireBackend(backend, mode);
-      try {
-        await backend.initialize();
-      } catch (err) {
-        if (seq === this.backendSeq) reportError(this.store, errorMessage(err, `${mode} initialization failed`));
-      }
-      return seq === this.backendSeq ? backend : null;
-    }, (err: unknown) => {
-      if (seq === this.backendSeq) reportError(this.store, errorMessage(err, `${mode} initialization failed`));
-      return null;
-    });
-  }
-
-  private wireBackend(backend: AudioBackend, mode: AudioOutputMode): void {
+  private wireBackend(backend: AudioBackend): void {
     backend.setStateChangeCallback((state) => this.onBackendState(backend, state));
     backend.setOnEndedCallback((event) => this.onBackendEnded(backend, event));
     const { volume, muted } = this.store.getState().settings;
@@ -306,10 +274,6 @@ export class PlaybackEngine {
     backend.setPlaybackRate(this.audio.playbackRate, this.audio.preservePitch);
     this.rate = this.audio.playbackRate;
     backend.setGaplessSettings(this.audio.gapless);
-    this.backend = backend;
-    this.backendMode = mode;
-    patchTransport(this.store, { capabilities: backend.getCapabilities() });
-    this.refreshAnalyser(true);
   }
 
   /** The graph (and its analyser) is created lazily by the first load and rebuilt on rate/latency changes. */
@@ -319,16 +283,6 @@ export class PlaybackEngine {
     this.analyser = analyser;
     const { graphGeneration } = this.store.getState().transport;
     patchTransport(this.store, { graphGeneration: graphGeneration + 1 });
-  }
-
-  private teardownBackend(): void {
-    const backend = this.backend;
-    this.backend = null;
-    this.backendMode = null;
-    this.clearPreloaded();
-    if (!backend) return;
-    backend.setOnEndedCallback(undefined);
-    backend.destroy();
   }
 
   private onBackendState(backend: AudioBackend, state: AudioPlaybackState): void {
@@ -365,21 +319,19 @@ export class PlaybackEngine {
     this.sample = { ...this.sample, playing: false, position: this.sample.duration || this.sample.position, at: this.deps.now() };
     this.setStatus('ended');
     this.publishClock(true);
-    if (this.syncMode === 'guest') return;
+    if (this.output.syncMode === 'guest') return;
     if (this.store.getState().queue.repeatMode === 'one') {
       void this.play();
       return;
     }
-    const next = this.nextInQueue();
+    const next = this.cursor.nextEntry();
     if (next) void this.load(next.track, { index: next.index, restorePosition: false });
   }
 
   /** The backend already plays the preloaded successor (gapless / crossfade): move the cursor only. */
   private advanceToNextInPlace(): void {
-    const next = this.nextInQueue();
-    // The successor is playing now: forget its preload without cutting its requests.
-    this.preloaded = null;
-    this.preloadAbort = null;
+    const next = this.cursor.nextEntry();
+    this.cursor.consumePreloaded();
     if (!next) return;
     const duration = next.track.duration ?? 0;
     this.sample = { position: 0, duration, playing: true, at: this.deps.now() };
@@ -394,13 +346,13 @@ export class PlaybackEngine {
 
   private onGraphRecreated(): void {
     this.refreshAnalyser(true);
-    const { transport, queue } = this.store.getState();
+    const { transport } = this.store.getState();
     // A load in flight attaches to the new graph itself (ensureForTrack rebuilds mid-load).
     const track = transport.currentTrack;
     if (!track || !hasLoadedTrack(transport.status)) return;
     // The old graph is closed: re-attach by reloading at the clock position (#258 rule 3).
     void this.load(track, {
-      index: queue.tracks[queue.currentIndex]?.id === track.id ? queue.currentIndex : undefined,
+      index: this.cursor.slotOf(track),
       startAt: this.clockNow(),
       autoplay: transport.status === 'playing',
       restorePosition: false,
@@ -416,9 +368,8 @@ export class PlaybackEngine {
   async load(track: PlaylistTrack, options: LoadOptions = {}): Promise<boolean> {
     const { autoplay = true, startAt, restorePosition = true, index, silent = false } = options;
     if (autoplay) this.deps.unlockAudio();
-    this.cancelLoad();
-    const token = this.loadToken;
-    const signal = this.loadAbort!.signal;
+    const ticket = this.pipeline.begin();
+    const { signal } = ticket;
     this.autoplayPending = autoplay;
 
     if (index !== undefined) patchQueue(this.store, { currentIndex: index });
@@ -431,8 +382,8 @@ export class PlaybackEngine {
     this.backend?.stop();
 
     try {
-      const backend = await this.backendReady;
-      this.assertCurrent(token);
+      const backend = await this.output.ready;
+      ticket.assertCurrent();
       if (!backend) throw new Error('No audio output is available');
 
       // The catalog's gain applies at once. Tags it lacks are read in the background
@@ -442,8 +393,8 @@ export class PlaybackEngine {
 
       const position = startAt ?? (restorePosition ? this.deps.readSavedPosition(track.id) : null);
       const from = position !== null && position > 0 ? position : 0;
-      await this.exclusive(token, () => this.loadIntoBackend(backend, track, from, signal));
-      this.assertCurrent(token);
+      await ticket.exclusive(() => loadIntoBackend(this.deps, backend, track, from, signal));
+      ticket.assertCurrent();
 
       const loaded = backend.getState();
       this.sample = {
@@ -465,70 +416,17 @@ export class PlaybackEngine {
       } else if (loaded.isPlaying) {
         this.setStatus('playing');
       }
-      this.assertCurrent(token);
+      ticket.assertCurrent();
       if (!silent) this.trackStarted(this.currentTrackOr(track), true);
       this.preloadNext();
       return true;
     } catch (err) {
-      if (token !== this.loadToken || isAbortError(err)) return false;
+      if (!ticket.isCurrent() || isAbortError(err)) return false;
       console.error('Failed to play track:', err);
       this.forceStatus('error', { loadingTrackId: undefined });
       reportError(this.store, `Playback failed: ${errorMessage(err, 'Failed to play track')}`);
       return false;
     }
-  }
-
-  /** Bump the load token and abort the previous load's fetches. */
-  private cancelLoad(): void {
-    this.loadToken += 1;
-    this.loadAbort?.abort();
-    this.loadAbort = new AbortController();
-  }
-
-  private assertCurrent(token: number): void {
-    if (token !== this.loadToken) throw superseded();
-  }
-
-  /** Run backend loads one at a time; a load superseded while queued never starts. */
-  private exclusive<T>(token: number, fn: () => Promise<T>): Promise<T> {
-    const run = this.backendQueue.then(() => {
-      this.assertCurrent(token);
-      return fn();
-    });
-    this.backendQueue = run.catch(() => undefined);
-    return run;
-  }
-
-  /** One contract for both outputs: the source and where to start; no branch on the mode. */
-  private async loadIntoBackend(backend: AudioBackend, track: PlaylistTrack, startAt: number, signal: AbortSignal): Promise<void> {
-    const expectedDuration = track.duration && track.duration > 0 ? track.duration : undefined;
-    const options = { key: track.url, expectedDuration, startAt, signal };
-    if (trackSource(track) === 'local') {
-      // Dropped files and folder tracks (#284): the engine reads the Blob in slices (FLAC)
-      // or decodes it whole (other formats), so seek never needs the whole file in memory.
-      if (!backend.getCapabilities().localFiles) {
-        throw new Error('Local files play in the Engine output, not in native streaming or a listening room.');
-      }
-      const file = await this.deps.resolveLocalFile(track);
-      if (signal.aborted) throw superseded();
-      await backend.load({ blob: file, name: file.name }, options);
-      return;
-    }
-
-    const size = track.size && track.size > 0 ? track.size : undefined;
-    const candidates = this.deps.candidateUrls(track.url);
-    let lastError: unknown;
-    for (const url of candidates) {
-      try {
-        await backend.load({ url, size }, options);
-        return;
-      } catch (err) {
-        if (signal.aborted || isAbortError(err)) throw superseded();
-        lastError = err;
-      }
-    }
-    const message = `Failed to load audio from any source: ${candidates.join(', ')}`;
-    throw new Error(lastError instanceof Error && lastError.message ? `${message} (${lastError.message})` : message);
   }
 
   /** The track now in the store (it may carry ReplayGain tags read after the load began), else `track`. */
@@ -541,7 +439,7 @@ export class PlaybackEngine {
    * Read the ReplayGain tags the catalog lacks and apply them when they arrive. Only when
    * ReplayGain is on: with it off the gain is unity and no request is made.
    */
-  private enrichReplayGainLater(track: PlaylistTrack, signal: AbortSignal | undefined = this.loadAbort?.signal): void {
+  private enrichReplayGainLater(track: PlaylistTrack, signal: AbortSignal | undefined = this.pipeline.signal): void {
     if (this.audio.replayGain.mode === 'off' || hasReplayGainMetadata(track)) return;
     void this.deps.enrichReplayGain(track, signal).then((enriched) => {
       if (signal?.aborted) return;
@@ -582,7 +480,7 @@ export class PlaybackEngine {
 
   async play(): Promise<PlayResult> {
     this.deps.unlockAudio();
-    const { transport, queue } = this.store.getState();
+    const { transport } = this.store.getState();
     switch (transport.status) {
       case 'loading':
         this.autoplayPending = true;
@@ -591,12 +489,9 @@ export class PlaybackEngine {
       case 'error': {
         // Nothing loaded: replay the stopped/failed track, else start the queue cursor.
         const current = transport.currentTrack;
-        const index = current
-          ? queue.tracks.findIndex((t) => t.id === current.id)
-          : Math.max(0, Math.min(queue.currentIndex, queue.tracks.length - 1));
-        const track = current ?? queue.tracks[index];
-        if (!track) return 'idle';
-        const ok = await this.load(track, { index: index >= 0 ? index : undefined, restorePosition: !current });
+        const start = this.cursor.startPoint(current);
+        if (!start) return 'idle';
+        const ok = await this.load(start.track, { index: start.index, restorePosition: !current });
         return ok && this.store.getState().transport.status === 'playing' ? 'playing' : 'idle';
       }
       default: {
@@ -638,9 +533,9 @@ export class PlaybackEngine {
 
   /** Stop and rewind; the track stays current and play() reloads it from the start. */
   stop(): void {
-    this.cancelLoad();
+    this.pipeline.cancel();
     this.backend?.stop();
-    this.clearPreloaded();
+    this.cursor.clearPreloaded();
     this.sample = { position: 0, duration: this.sample.duration, playing: false, at: this.deps.now() };
     this.forceStatus('idle', { loadingTrackId: undefined });
     this.publishClock(true);
@@ -663,55 +558,38 @@ export class PlaybackEngine {
   }
 
   next(): void {
-    const { tracks, currentIndex, shuffle, repeatMode } = this.store.getState().queue;
-    const preloaded = this.validPreload();
-    const index = preloaded ? preloaded.index : getNextQueueIndex(tracks.length, currentIndex, shuffle, repeatMode);
-    const track = tracks[index];
-    if (track) void this.load(track, { index });
+    this.playSlot(this.cursor.nextIndex());
   }
 
   prev(): void {
-    const { tracks, currentIndex, repeatMode } = this.store.getState().queue;
-    const index = getPreviousQueueIndex(tracks.length, currentIndex, repeatMode);
-    const track = tracks[index];
+    this.playSlot(this.cursor.previousIndex());
+  }
+
+  private playSlot(index: number): void {
+    const track = this.store.getState().queue.tracks[index];
     if (track) void this.load(track, { index });
   }
 
+  // ---------------------------------------------------------------------------
+  // Output
+  // ---------------------------------------------------------------------------
+
   /** The user's output choice. Outside a room it recreates the backend; a loaded track resumes there. */
   setOutputMode(mode: AudioOutputMode): void {
-    if (mode === this.store.getState().settings.outputMode) return;
-    patchSettings(this.store, { outputMode: mode });
-    this.applyEffectiveMode();
+    this.output.setOutputMode(mode);
   }
 
-  /** Recreate the backend when the effective mode changed (output choice or room role). */
-  private applyEffectiveMode(): void {
-    const mode = this.effectiveMode();
-    if (mode === this.requestedMode || !this.running) return;
-    const { transport, queue } = this.store.getState();
+  /** The loaded (or loading) track, as a new backend should take it over. */
+  private resumePoint(): ResumePoint | null {
+    const { transport } = this.store.getState();
     const track = transport.currentTrack;
-    const resume = track && (hasLoadedTrack(transport.status) || transport.status === 'loading')
-      ? {
-          track,
-          index: queue.tracks[queue.currentIndex]?.id === track.id ? queue.currentIndex : undefined,
-          startAt: this.clockNow(),
-          autoplay: transport.status === 'playing' || (transport.status === 'loading' && this.autoplayPending),
-        }
-      : null;
-    this.cancelLoad();
-    this.forceStatus('idle', { loadingTrackId: undefined, playbackPath: null });
-    this.createBackend(mode);
-
-    const files = this.pendingLocalFiles;
-    this.pendingLocalFiles = [];
-    void this.backendReady.then((backend) => {
-      if (!backend) return;
-      if (files.length > 0) {
-        void this.addLocalFiles(files);
-      } else if (resume && (trackSource(resume.track) !== 'local' || backend.getCapabilities().localFiles)) {
-        void this.load(resume.track, { ...resume, restorePosition: false, silent: true });
-      }
-    });
+    if (!track || !(hasLoadedTrack(transport.status) || transport.status === 'loading')) return null;
+    return {
+      track,
+      index: this.cursor.slotOf(track),
+      startAt: this.clockNow(),
+      autoplay: transport.status === 'playing' || (transport.status === 'loading' && this.autoplayPending),
+    };
   }
 
   /**
@@ -720,22 +598,19 @@ export class PlaybackEngine {
    */
   async addLocalFiles(files: File[]): Promise<void> {
     if (files.length === 0) return;
-    const backend = await this.backendReady;
+    const backend = await this.output.ready;
     if (backend && !backend.getCapabilities().localFiles) {
-      if (this.syncMode !== 'off') {
+      if (this.output.syncMode !== 'off') {
         reportError(this.store, 'Local files cannot play in a listening room; leave the room to play them.');
         return;
       }
-      this.pendingLocalFiles = files;
-      notify(this.store, 'Switched to the Engine output for local files', 'info');
-      this.setOutputMode('engine');
+      this.output.playOnEngine(files);
       return;
     }
     const tracks = await Promise.all(files.map((file) => this.deps.readLocalFile(file)));
     const first = tracks[0];
     if (!first) return;
-    const start = this.store.getState().queue.tracks.length;
-    patchQueue(this.store, { tracks: [...this.store.getState().queue.tracks, ...tracks] });
+    const start = this.cursor.append(tracks);
     await this.load(first, { index: start, restorePosition: false });
   }
 
@@ -744,13 +619,7 @@ export class PlaybackEngine {
   // ---------------------------------------------------------------------------
 
   setQueue(tracks: PlaylistTrack[], options: { currentIndex?: number; shuffle?: boolean; repeatMode?: RepeatMode } = {}): void {
-    const { queue } = this.store.getState();
-    patchQueue(this.store, {
-      tracks,
-      currentIndex: options.currentIndex ?? -1,
-      shuffle: options.shuffle ?? queue.shuffle,
-      repeatMode: options.repeatMode ?? queue.repeatMode,
-    });
+    this.cursor.set(tracks, options);
   }
 
   /** Replace the queue and start at `startIndex`. */
@@ -763,70 +632,39 @@ export class PlaybackEngine {
 
   /** Play from its queue slot, appending it first when it is not queued (#258 bug 7). */
   playTrack(track: PlaylistTrack): void {
-    const { queue } = this.store.getState();
-    const { queue: tracks, index } = queueTrackForPlayback(queue.tracks, track);
-    if (tracks !== queue.tracks) patchQueue(this.store, { tracks });
-    void this.load(track, { index });
+    void this.load(track, { index: this.cursor.queueForPlayback(track) });
   }
 
   /** Insert after the current track (or reuse its slot) and play it; the rest of the queue stays. */
   playNextNow(track: PlaylistTrack): void {
-    const { queue } = this.store.getState();
-    const { queue: tracks, index } = insertTrackNextForPlayback(queue.tracks, track, queue.currentIndex);
-    if (tracks !== queue.tracks) patchQueue(this.store, { tracks });
-    void this.load(track, { index });
+    void this.load(track, { index: this.cursor.insertNextForPlayback(track) });
   }
 
   playAt(index: number): void {
-    const track = this.store.getState().queue.tracks[index];
-    if (track) void this.load(track, { index });
+    this.playSlot(index);
   }
 
   /** Append unless already queued; returns whether it was added. */
   enqueue(track: PlaylistTrack): boolean {
-    const { tracks } = this.store.getState().queue;
-    const next = addTrackToQueue(tracks, track);
-    if (next === tracks) return false;
-    patchQueue(this.store, { tracks: next });
-    return true;
+    return this.cursor.enqueue(track);
   }
 
   /** Append the tracks not already queued; returns how many were added. */
   enqueueAll(tracks: PlaylistTrack[]): number {
-    const { tracks: queued } = this.store.getState().queue;
-    const known = new Set(queued.map((t) => t.id));
-    const added = tracks.filter((t) => !known.has(t.id));
-    if (added.length > 0) patchQueue(this.store, { tracks: [...queued, ...added] });
-    return added.length;
+    return this.cursor.enqueueAll(tracks);
   }
 
   /** Queue right after the current track (no-op when already queued). */
   insertNext(track: PlaylistTrack): number {
-    const { tracks, currentIndex } = this.store.getState().queue;
-    const { queue: next, insertAt } = playNextTrack(tracks, track, currentIndex);
-    if (insertAt >= 0) patchQueue(this.store, { tracks: next });
-    return insertAt;
+    return this.cursor.insertNext(track);
   }
 
   removeFromQueue(index: number): void {
-    const { tracks, currentIndex } = this.store.getState().queue;
-    if (index < 0 || index >= tracks.length) return;
-    const next = removeFromQueue(tracks, index);
-    let cursor = currentIndex;
-    if (currentIndex !== -1) {
-      if (index < currentIndex) cursor = currentIndex - 1;
-      else if (index === currentIndex) cursor = next.length > 0 ? Math.min(currentIndex, next.length - 1) : -1;
-    }
-    patchQueue(this.store, { tracks: next, currentIndex: cursor });
+    this.cursor.remove(index);
   }
 
   reorderQueue(from: number, to: number): void {
-    const { tracks, currentIndex } = this.store.getState().queue;
-    if (from === to) return;
-    patchQueue(this.store, {
-      tracks: reorderQueueItem(tracks, from, to),
-      currentIndex: reorderQueueIndex(currentIndex, from, to),
-    });
+    this.cursor.reorder(from, to);
   }
 
   clearQueue(): void {
@@ -847,64 +685,15 @@ export class PlaybackEngine {
     this.preloadNext();
   }
 
-  /** The preloaded successor, if it is still where it was queued. */
-  private validPreload(): QueueEntry | null {
-    const pre = this.preloaded;
-    const { tracks, currentIndex } = this.store.getState().queue;
-    return pre && pre.index !== currentIndex && tracks[pre.index]?.id === pre.track.id ? pre : null;
-  }
-
-  private nextInQueue(): QueueEntry | null {
-    const { tracks, currentIndex, shuffle, repeatMode } = this.store.getState().queue;
-    return this.validPreload() ?? getNextQueueTrack(tracks, currentIndex, shuffle, repeatMode);
-  }
-
   /** Hand the backend the successor for gapless / crossfade (once a track is loaded). */
   private preloadNext(): void {
     const backend = this.backend;
     if (!backend) return;
-    const { transport, queue } = this.store.getState();
+    const { status } = this.store.getState().transport;
     const blocked = !isGaplessActive(this.audio.gapless)
-      || this.syncMode === 'guest'
-      || queue.repeatMode === 'one'
-      || !hasLoadedTrack(transport.status);
-    // Shuffle picks at random: keep a still-valid pick instead of re-rolling on every edit.
-    const next = blocked ? null : (queue.shuffle ? this.validPreload() : null)
-      ?? getNextQueueTrack(queue.tracks, queue.currentIndex, queue.shuffle, queue.repeatMode);
-    const usable = next;
-    if (!usable) {
-      if (this.preloaded) backend.clearPreload();
-      this.clearPreloaded();
-      return;
-    }
-    if (this.preloaded?.index === usable.index && this.preloaded.track.url === usable.track.url) return;
-    this.clearPreloaded();
-    this.preloaded = usable;
-    const abort = new AbortController();
-    this.preloadAbort = abort;
-    const key = usable.track.url;
-    const duration = usable.track.duration;
-    if (trackSource(usable.track) === 'local') {
-      // Gapless into a local track: hand the backend its file (#284).
-      if (!backend.getCapabilities().localFiles) return;
-      void this.deps.resolveLocalFile(usable.track).then((file) => {
-        if (this.preloaded !== usable || this.backend !== backend || abort.signal.aborted) return;
-        backend.preload({ source: { blob: file, name: file.name }, key, duration }, { signal: abort.signal });
-      }, () => { /* the track reports why when it is played */ });
-      return;
-    }
-    const size = usable.track.size && usable.track.size > 0 ? usable.track.size : undefined;
-    // The fast mirror first, as for the load (the successor plays from the same URL).
-    const url = this.deps.candidateUrls(usable.track.url)[0] ?? usable.track.url;
-    const source: AudioSource = { url, size };
-    backend.preload({ source, key, duration }, { signal: abort.signal });
-  }
-
-  /** Forget the preloaded successor and end its requests. */
-  private clearPreloaded(): void {
-    this.preloaded = null;
-    this.preloadAbort?.abort();
-    this.preloadAbort = null;
+      || this.output.syncMode === 'guest'
+      || !hasLoadedTrack(status);
+    this.cursor.preloadNext(backend, blocked);
   }
 
   /** Apply catalog edits (rating, tags…) to the loaded track and its queue entries. */
@@ -953,7 +742,7 @@ export class PlaybackEngine {
     }
     if (!sameGapless(next.gapless, prev.gapless)) {
       backend?.setGaplessSettings(next.gapless);
-      if (!isGaplessActive(next.gapless)) this.clearPreloaded();
+      if (!isGaplessActive(next.gapless)) this.cursor.clearPreloaded();
       this.preloadNext();
     }
     if (!sameReplayGain(next.replayGain, prev.replayGain)) {
@@ -989,14 +778,7 @@ export class PlaybackEngine {
 
   /** Rooms play through the native output (its `<audio>` clock); leaving restores the user's output. */
   setSyncMode(mode: ListeningSyncMode): void {
-    if (mode === this.syncMode) return;
-    const wasNative = this.effectiveMode() === 'native';
-    this.syncMode = mode;
-    if (mode !== 'off' && !wasNative && this.running) {
-      notify(this.store, 'Listening rooms play through native streaming', 'info');
-    }
-    this.applyEffectiveMode();
-    this.preloadNext();
+    if (this.output.setSyncMode(mode)) this.preloadNext();
   }
 
   getSyncClock(): SyncClock | null {

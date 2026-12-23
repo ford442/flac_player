@@ -99,14 +99,17 @@ flac_player/
 │   ├── audio/                  # Shared graph + backend factory
 │   │   ├── createAudioBackend.ts
 │   │   ├── mediaProbe.ts       # the one ranged head read per file (size, range support, STREAMINFO, tags)
-│   │   ├── AudioContextManager.ts, DspChainNode.ts, EQChain.ts, LimiterNode.ts, analyserPolicy.ts
+│   │   ├── AudioContextManager.ts # façade: contextLifecycle.ts, audioGraph.ts, rackTap.ts
+│   │   ├── DspChainNode.ts, EQChain.ts, LimiterNode.ts, analyserPolicy.ts
 │   │   ├── analysisRing.ts     # analysis ring reader / SAB allocation / active-tap registry
 │   │   ├── wasmFft.ts          # main-thread dsp_fft.h (dsp-chain.wasm `fft_spectrum`)
 │   │   ├── worklets/           # engineProcessor.ts (bundled), dspChainProcessor.js (static, @ts-check)
-│   │   ├── engine/             # EngineBackend.ts (default output), engineRing.ts, engineMessages.ts, engineWasm.ts
+│   │   ├── engine/             # EngineBackend.ts (default output, façade), engineInstance.ts, engineSources.ts,
+│   │   │                       # deckBook.ts, preloadScheduler.ts, engineProtocol.ts, engineRing.ts, engineWasm.ts
 │   │   ├── rack/               # DSP rack: rackPreset.ts (versioned preset), rackController.ts, autoEq.ts, rackIr.ts, loudnessMatch.ts, rackStore.ts (Dexie)
 │   │   └── backends/           # BaseAudioBackend.ts, NativeStreamingBackend.ts (one <audio> per track)
-│   ├── player/                 # PlaybackEngine (backend lifecycle, load tokens, queue cursor, clock), zustand store, selectors, persistence (#258)
+│   ├── player/                 # PlaybackEngine (façade: transport, clock) + loadPipeline, queueCursor, outputSwitch;
+│   │                           # zustand store, selectors, persistence (#258)
 │   ├── hooks/
 │   │   ├── usePlayerActions.ts       # Room-aware transport/queue actions (provided via PlayerActionsContext)
 │   │   ├── useLibraryState.ts        # Library filters + TanStack catalog + track edits
@@ -466,7 +469,7 @@ Key module dependencies:
 - `Player.tsx` → `player/*` (engine, store, persistence), `usePlayerActions`, `useLibraryState`, `useListeningRoomBridge`, `VisualizerShell`, `PlayerFallbackView`, `EmbedPlayerView`
 - `player/PlaybackEngine.ts` → `audio/createAudioBackend.ts` (via `player/engineDeps.ts`), `api/songApi.ts`
 - `ShaderGUI.tsx` → `WebGPUVisualizer`, `useBeatDetection`, `TopScreen`, `BottomScreen`, `Knob`, `Button`, `VolumeSlider`, `Chassis`
-- `audio/engine/EngineBackend.ts` → `workers/engineWorker.ts`, `worklets/engineProcessor.ts`, `audio/mediaProbe.ts`
+- `audio/engine/EngineBackend.ts` → `engineInstance.ts` (→ `workers/engineWorker.ts`, `worklets/engineProcessor.ts`), `engineSources.ts` (→ `audio/mediaProbe.ts`)
 - `visuals/webgpuVisualizer.ts` → `visuals/math.ts`, `waveform.ts`
 - `server/app.py` → `server/data/songs/index.json` (runtime)
 

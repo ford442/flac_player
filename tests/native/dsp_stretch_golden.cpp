@@ -320,6 +320,9 @@ static void heap_budget() {
     std::printf("stretch heap peak %.1f KiB at %d ch %d Hz (budget %.1f KiB)\n", worst / 1024.0, worstChannels, worstRate,
                 DSP_STRETCH_HEAP_BUDGET / 1024.0);
     EXPECT(worst <= (long)DSP_STRETCH_HEAP_BUDGET, "heap peak %ld > budget %zu", worst, DSP_STRETCH_HEAP_BUDGET);
+    // The bound dsp_stretch.h's static_assert uses for the caps.
+    const size_t bound = DSP_STRETCH_HEAP_BYTES_PER_CHANNEL_HZ * DSP_STRETCH_MAX_CHANNEL_HZ;
+    EXPECT(worst <= (long)bound, "heap peak %ld > %zu (DSP_STRETCH_HEAP_BYTES_PER_CHANNEL_HZ)", worst, bound);
 }
 
 int main() {

@@ -72,6 +72,10 @@ instance per role (speaker chain in the `dsp-chain` worklet, the two-deck mixer 
 the `engine-processor` worklet, the sinc converters in the engine worker, analysis
 on the main thread). Do not add another build.
 
+**Warnings.** `standalone-dsp` compiles with `-Wall -Wextra -Werror`, like the host
+tests; Signalsmith headers come in through `-isystem`, so only first-party code can
+fail the build. `projectm` is third-party code and takes no warning flags.
+
 **Third-party DSP headers.** `dsp_stretch.h` (pitch hold, #283) compiles
 Signalsmith Stretch 1.4.0 and Signalsmith Linear 0.6.4 — MIT, header-only,
 pinned by tarball SHA-256 in `scripts/dsp-third-party.sh`, which
@@ -84,7 +88,10 @@ Rubber Band is not an option (GPL).
 **dsp-chain memory.** Growth stays off: the worklet keeps views over the module
 memory for its life. When a stage needs more heap, raise `INITIAL_MEMORY` in the
 `standalone-dsp` profile and update the budget comment beside it
-(`dsp_stretch_golden.cpp` measures the stretcher's peak on wasm32).
+(`dsp_stretch_golden.cpp` measures the stretcher's peak on wasm32). A budget that no
+longer fits does not compile: `dsp_stretch.h` and `dsp_convolver.h` `static_assert`
+their worst case against their heap budget, and `dsp_wasm_entry.cpp` asserts static
+data + stack + both heaps against the profile's memory size.
 
 Why every growable heap has a `MAXIMUM_MEMORY`: without one, Emscripten lets
 growth reach 2 GiB. #212 fixed that for playback; projectM had the same footgun
@@ -112,10 +119,28 @@ until #268.
   time. `public/projectm/projectm-source.sha256` covers the host source, the
   build script (which pins `PROJECTM_TAG`) and the emsdk pin.
 
-Kept off until a follow-up, after the pin is confirmed byte-stable:
+### Flags measured and left off
 
-- `-flto`: LTO codegen is not reproducible across LLVM releases.
-- `--closure 1`: untested with the `MODULARIZE` glue.
+- `-flto` on `standalone-dsp` (emsdk 6.0.11, 4-core x86-64, node, best of 9 rounds over
+  three runs). All four goldens pass with identical FNV-1a hashes, but `dsp-chain.wasm`
+  grows from 172558 to 175622 bytes (+1.8%) and no role gets faster:
+
+  | Role (µs per 128-frame quantum) | without | with `-flto` |
+  |---|---|---|
+  | chain 48 kHz (EQ + limiter) | 15.1–15.6 | 15.6–16.5 |
+  | chain 48 kHz + pitch hold 1.25x | 66.8–68.7 | 68.6–69.4 |
+  | chain 96 kHz + full rack | 78.8–80.8 | 79.5–85.3 |
+  | engine mixer 1.25x | 117.7–121.5 | 118.9–121.9 |
+  | sinc converter 44.1 → 48 kHz | 104.6–108.4 | 104.4–108.0 |
+
+  The module is one translation unit (`dsp_wasm_entry.cpp` includes every header), so
+  there is nothing of ours to inline across. Compare builds again with
+  `node scripts/bench-dsp-quantum.mjs a.wasm b.wasm` if it gains a second one. LTO
+  codegen also changes between LLVM releases. Not tried on projectM.
+
+Untested:
+
+- `--closure 1` with the `MODULARIZE` glue.
 
 ## CI
 

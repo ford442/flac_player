@@ -65,7 +65,11 @@ in `contabo_storage_manager/packages/python-bridge/app/config.py`.
 Two outputs, one contract (`AudioBackend` in `src/types/audio.ts`), via `src/audio/createAudioBackend.ts`
 (#294). See `docs/AUDIO_BACKENDS.md`.
 
-**Engine (`engine`, default):** `src/audio/engine/EngineBackend.ts`
+**Engine (`engine`, default):** `src/audio/engine/EngineBackend.ts` is the façade (load / promote / transport / clock)
+over `engineInstance.ts` (worker + processor: creation, both message switches), `engineSources.ts` (what the worker
+reads: probe, FLAC vs whole decode), `deckBook.ts` (deck generations, ring epochs, playhead) and
+`preloadScheduler.ts` (the gapless / crossfade slot). Every message between main thread, worker and processor is in
+`engineProtocol.ts`, and every receiver ends its `switch` with `default: … satisfies never`.
 ```
 engine worker (workers/engineWorker.ts)            engine processor (audio/worklets/engineProcessor.ts)
   fetch / Blob slices / decodeAudioData PCM          deck A ring ─┐
@@ -79,7 +83,7 @@ numbered by the main thread (`seek` carries it; stale `pos` / `ended` are droppe
 isolation the rings travel as transferred chunks over a worker ↔ processor `MessagePort`
 (`EngineBackend(manager, { sharedRing: false })` forces it). The processor chunk is excluded from webpack's
 `splitChunks` (an `AudioWorkletGlobalScope` has no `importScripts`): keep the
-`/* webpackChunkName: "engine-processor" */` comment on its `addModule`. FLAC never takes a whole-file path,
+`/* webpackChunkName: "engine-processor" */` comment on its `addModule` (`engineInstance.ts`). FLAC never takes a whole-file path,
 so `getDecodedPcm()` is null. No AudioWorklet or module workers → loads reject; there is no fallback engine.
 
 **Native streaming (`native`):** `src/audio/backends/NativeStreamingBackend.ts` — one `<audio>` per track →
@@ -129,6 +133,10 @@ EBU R128 meter `src/engine/dsp_loudness.h` via `src/audio/loudnessMeter.ts`, or 
 never in an audio callback. The projectM feed reads it too (`createProjectMPCMFeed` in `projectMBridge.ts`),
 whichever output plays.
 
+**`AudioContextManager`** is the façade over `contextLifecycle.ts` (watch / resume / unlock / idle suspend),
+`audioGraph.ts` (nodes, dsp-chain attach, WebAudio fallback) and `rackTap.ts` (rack preset and IRs, analysis ring,
+latency). It alone constructs the context.
+
 **Context lifecycle (#259):** one shared `AudioContext` at the device rate for the session
 (decision record in `docs/AUDIO_BACKENDS.md`; `?ctxrate=native` restores per-file-rate rebuilds).
 The engine calls `unlock()` synchronously from user play commands and reports
@@ -158,8 +166,10 @@ React views ─ selectors (useTransport / useQueue / useClock …) ─┐
             └ useActions() → usePlayerActions (room-aware) ──┐   │
                                                             ▼   │
 PlaybackEngine (player/PlaybackEngine.ts) ── writes ──► player store (zustand, playerStore.ts)
-  owns: backend (one per output mode), queue cursor, load token + AbortController,
-        transport state machine (transport.ts), honest clock (clock.now())
+  façade: transport commands, transport state machine (transport.ts), honest clock (clock.now())
+  ├─ loadPipeline.ts  load token + AbortController, serialized backend loads
+  ├─ queueCursor.ts   queue order, shuffle / repeat neighbours, the preloaded next track
+  └─ outputSwitch.ts  backend (one per output mode), output mode and room sync switching
 ```
 
 - One active audio path; every load gets a token and stale results are dropped; backend loads are serialized
@@ -277,7 +287,10 @@ npm run verify:wasm        # CI artifact check
 ```
 
 Flags come from named profiles in `scripts/wasm-flags.sh` (`standalone-dsp`, `projectm`); a new C++
-library gets a profile there, never an inline `em++` line. Both are built with the emsdk in
+library gets a profile there, never an inline `em++` line. `standalone-dsp` builds with `-Wall -Wextra -Werror`
+(third-party headers via `-isystem`). The fixed budgets are `static_assert`ed (`dsp_stretch.h`, `dsp_convolver.h`,
+total memory in `dsp_wasm_entry.cpp`): raise the profile's memory with a budget. `-flto` is off (measured, no gain;
+`docs/WASM_TOOLCHAIN.md`). Both are built with the emsdk in
 `scripts/emsdk-version` (the build refuses any other emcc; if `$EMSDK` points at another release,
 `export EMSDK=$PWD/emsdk`). Only `dsp-chain` compiles `src/engine/dsp_chain.h`: one module, one
 instance per role (speaker chain, engine mixer, engine worker converters, main-thread analysis, track

@@ -54,6 +54,14 @@ constexpr int DSP_STRETCH_MAX_CHANNEL_HZ = 2 * 192000;
 constexpr int DSP_STRETCH_MAX_RATE = 192000;
 /** Heap the stretcher (engine + history) may take at the cap; INITIAL_MEMORY is sized from it. */
 constexpr size_t DSP_STRETCH_HEAP_BUDGET = (size_t)4608 * 1024;
+/**
+ * Upper bound of the engine's heap per channel x Hz at the cap (its buffers grow with
+ * both). The stretch golden measures about 10.2 on wasm32 and fails if a format passes it,
+ * so raising a cap without the budget does not compile.
+ */
+constexpr size_t DSP_STRETCH_HEAP_BYTES_PER_CHANNEL_HZ = 11;
+static_assert(DSP_STRETCH_HEAP_BYTES_PER_CHANNEL_HZ * DSP_STRETCH_MAX_CHANNEL_HZ <= DSP_STRETCH_HEAP_BUDGET,
+              "DSP_STRETCH_MAX_CHANNEL_HZ needs more heap than DSP_STRETCH_HEAP_BUDGET");
 /** Frames per engine call: the stage copies its input here because the engine cannot run in place. */
 constexpr int DSP_STRETCH_CHUNK_FRAMES = 1024;
 /** Crossfade between bypass and the stretched signal on engage / disengage. */

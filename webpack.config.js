@@ -221,7 +221,7 @@ module.exports = (env = {}, argv = {}) => {
       // after their modules, not 398.<hash>.js, so the network panel and bundle reports read.
       chunkIds: 'named',
       splitChunks: {
-        // webpack's 'async', minus the engine processor (EngineBackend.ts names it): an
+        // webpack's 'async', minus the engine processor (engineInstance.ts names it): an
         // AudioWorkletGlobalScope has no importScripts, so a module it shares with the
         // engine worker (engineRing.ts) must not move to a split chunk it cannot load.
         chunks: (chunk) => !chunk.canBeInitial() && chunk.name !== 'engine-processor',
