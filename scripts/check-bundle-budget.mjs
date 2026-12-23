@@ -17,7 +17,8 @@ const distDir = resolve(process.argv[2] ?? join(root, 'dist'));
 const budgetKiB = Number(process.env.BUNDLE_BUDGET_KIB ?? 500);
 
 const html = readFileSync(join(distDir, 'index.html'), 'utf8');
-const scripts = [...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/g)].map((m) => m[1]);
+// The HTML minifier drops attribute quotes, so accept src="x", src='x' and src=x.
+const scripts = [...html.matchAll(/<script\b[^>]*\bsrc=["']?([^"'\s>]+)/g)].map((m) => m[1]);
 if (scripts.length === 0) {
   console.error(`No <script src> in ${join(distDir, 'index.html')}: was the production build run?`);
   process.exit(2);

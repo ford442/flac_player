@@ -8,6 +8,12 @@ A high-quality React application for playing FLAC and WAV audio files with WebGP
 - **Engine**: a worker streams and decodes FLAC (WASM) into a ring that a two-deck C++/WASM mixer plays in an AudioWorklet; sample-exact **gapless** across sample-rate and channel changes, equal-power **crossfade**, windowed-sinc varispeed; other formats go through `decodeAudioData` into the same ring
 - **Instant start**: remote files play while they download (HTTP range requests, no full download); a busy page cannot starve playback
 - **5-band EQ** (60 / 250 / 1k / 4k / 12k Hz) and playback-rate control (`EQPanel`; speed is disabled on backends that cannot honor it)
+- **DSP rack** (Settings): parametric EQ with AutoEQ import, bs2b crossfeed, impulse-response convolution and loudness-matched A/B, ahead of a true-peak limiter; presets are remembered per output device
+- **ReplayGain** loudness normalization (track or album gain, with peak protection)
+- **Track analysis**: a background worker fills in tags, artwork, EBU R128 loudness and scrubber waveforms (`?analysis=off` disables it)
+- **Local folders**: play FLAC and other files from your own disk without uploading them
+- **Listening rooms**: host-controlled synced playback — see [docs/LISTENING_ROOMS.md](docs/LISTENING_ROOMS.md)
+- **Embeddable mini player** for other sites — see [docs/EMBED.md](docs/EMBED.md)
 - **Offline track cache**: Download tracks for offline playback via Cache API (`OfflineCache` UI)
 - **Convert (MP3 ↔ FLAC)**: Client-side convert & download in the **Convert** tab (ffmpeg.wasm; files never leave the browser)
 - **WebGPU Visualization**: Real-time ShaderGUI hardware panel with audio-reactive WGSL shaders
@@ -37,6 +43,8 @@ A high-quality React application for playing FLAC and WAV audio files with WebGP
 - CSS3 with modern gradients
 
 ## Installation
+
+Use Node 22, the version CI runs (`.nvmrc`; `nvm use`).
 
 ```bash
 npm install
@@ -198,7 +206,7 @@ https://your-ftp-proxy.com/path/to/file.flac
 - Web Audio API support (all modern browsers)
 - CORS-enabled audio sources
 
-If WebGPU is not supported, the player falls back to WebGL2 (shader parity) or Canvas2D (basic bars).
+If WebGPU is not available, the visualizer shows an error panel and audio keeps playing; WebGL2 is opt-in (`?webgl2=1`).
 
 ## Deployment
 
