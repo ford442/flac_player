@@ -13,6 +13,7 @@ flowchart TB
     Engine["PlaybackEngine + player store<br/>(player/, #258)"]
     Library["LibraryView"]
     Queue["QueuePanel"]
+    Rack["RackPanel (Settings)"]
     Shell["VisualizerShell"]
     ShaderGUI["ShaderGUI (WebGPU default, opt-in WebGL2)"]
     ProjectM["ProjectMHost (optional WASM)"]
@@ -30,9 +31,19 @@ flowchart TB
     LibCache["catalog/ (IndexedDB, Dexie)"]
   end
 
+  subgraph Studio["Listening studio (DSP rack)"]
+    RackCtl["audio/rack/rackController.ts<br/>versioned preset, per output device"]
+    RackWorker["workers/rackWorker.ts<br/>IR decode, A/B loudness match"]
+  end
+
+  subgraph Analysis["Track analysis (#295)"]
+    Scheduler["analysis/ TrackAnalysisScheduler"]
+    AnalysisWorker["workers/trackAnalysisWorker.ts<br/>tags, artwork, EBU R128, waveform"]
+  end
+
   subgraph FX["Shared audio graph"]
     ACM["AudioContextManager"]
-    EQ["dsp-chain worklet (dsp_chain.h WASM)<br/>fallback: Gain + EQChain + LimiterNode"]
+    EQ["dsp-chain worklet (dsp_chain.h WASM)<br/>ReplayGain → pitch hold → EQ → rack (dsp_graph.h) → limiter → volume<br/>fallback: Gain + EQChain + LimiterNode"]
     Analyser["AnalyserNode"]
   end
 
@@ -51,6 +62,12 @@ flowchart TB
   Player --> SongApi
   SongApi --> Http
   Engine --> TrackCache
+  Rack --> RackCtl
+  RackCtl --> RackWorker
+  RackCtl -->|preset, impulse response| EQ
+  Scheduler --> AnalysisWorker
+  AnalysisWorker -->|results| LibCache
+  TrackCache --> AnalysisWorker
   SongApi --> LibCache
 
   EngineOut --> ACM

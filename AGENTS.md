@@ -385,6 +385,19 @@ CI (`lint-and-build` job) runs `npm audit --audit-level=high` with **`continue-o
 
 Local metadata parsing uses **`music-metadata` only** (`parseBlob` / `parseBuffer`). The deprecated `music-metadata-browser` package must not be reintroduced.
 
+### Deferred major upgrades
+
+Each needs its own PR; none is part of routine patch/minor bumps.
+
+| Upgrade | Note |
+|---------|------|
+| React 18 → 19 | Includes `@types/react` / `@types/react-dom` 19 |
+| TypeScript 5.9 → 6 / 7 | `typescript-eslint` support has to come first |
+| Vitest 4 → 5 | Includes `@vitest/browser-playwright` |
+| webpack 5 → Rspack | Build-tool migration |
+| `webpack-dev-server` 4 → 6, `copy-webpack-plugin` 11 → 14 | Clear several of the audit findings |
+| ESLint 9 → 10, `css-loader` 7, `style-loader` 4, `ts-loader` 10, `webpack-cli` 7, `jsdom` 31, `dotenv` 18 | Tooling |
+
 ### Accepted risks (moderate / tooling-only)
 
 | Area | Why accepted |

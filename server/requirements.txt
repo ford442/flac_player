@@ -1,21 +1,22 @@
 # FLAC Player Backend Dependencies
 # Install with: pip install -r requirements.txt
+# Direct dependencies are pinned; after a bump run `pip-audit -r requirements.txt` and pytest.
 
 # Web Framework
-fastapi>=0.104.0
-uvicorn[standard]>=0.24.0
+fastapi==0.168.4
+uvicorn[standard]==0.58.0
 
 # HTTP Client
-httpx>=0.25.0
+httpx==0.29.0
 
 # Caching
-aiocache>=0.12.0
+aiocache==0.12.3
 
 # Data Validation
-pydantic>=2.5.0
+pydantic==2.14.4
 
 # Audio metadata (ReplayGain tag extraction on upload/rescan)
-mutagen>=1.47.0
+mutagen==1.48.1
 
 # Optional: For production deployments
-gunicorn>=21.2.0
+gunicorn==27.0.1
