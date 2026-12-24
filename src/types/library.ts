@@ -36,6 +36,13 @@ export interface PlaylistTrack {
   replaygain_track_peak?: number;
   /** ReplayGain album peak (linear 0–1+, from file tags or API). */
   replaygain_album_peak?: number;
+  /** Beats per minute: tapped by the listener, from the host, or measured. */
+  bpm?: number;
+  /** `bpm` was tapped by the listener (kept on this device). */
+  bpmTapped?: boolean;
+  /** Musical key (`Am`, `F#`), and its place on the Camelot wheel (`8A`). */
+  key?: string;
+  camelot?: string;
 }
 
 export interface ShareResponse {
@@ -70,4 +77,4 @@ export interface TagInfo {
   count: number;
 }
 
-export type SortBy = 'date' | 'rating' | 'name' | 'last_played' | 'genre' | 'play_count' | 'random';
+export type SortBy = 'date' | 'rating' | 'name' | 'last_played' | 'genre' | 'play_count' | 'bpm' | 'key' | 'random';

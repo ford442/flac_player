@@ -78,7 +78,9 @@ engine worker (workers/engineWorker.ts)            engine processor (audio/workl
 ```
 The main thread only sends control; a blocked page cannot starve playback. Gapless is sample-exact across
 rate and channel changes (the worker converts to the context rate, the mixer maps channels); crossfade is
-equal-power in the mixer; varispeed is the mixer's windowed sinc (1× bit-exact). A seek is a new ring epoch
+equal-power in the mixer; beat sync (`beatSync.ts` plans, `engine_mix_queue_beats` mixes) reads only the incoming deck
+through its own sinc at the outgoing tempo, bars on bars, then glides back to 1×, and falls back to the crossfade without two
+sure beat grids; varispeed is the mixer's windowed sinc (1× bit-exact). A seek is a new ring epoch
 numbered by the main thread (`seek` carries it; stale `pos` / `ended` are dropped). Without cross-origin
 isolation the rings travel as transferred chunks over a worker ↔ processor `MessagePort`
 (`EngineBackend(manager, { sharedRing: false })` forces it). The processor chunk is excluded from webpack's
@@ -209,7 +211,7 @@ controls are ARIA sliders (`utils/sliderKeys.ts`). `eslint-plugin-jsx-a11y` runs
 - One Dexie database `flac_player` (`src/catalog/db.ts`): `tracks`, `albums`, `artists`, `artwork`,
   `sources`, `scanState`, `playlists`, `state` (the saved queue lives at `state.queue`); version 2 adds
   `analysis` and `analysisData` (track analysis, kept apart so a sync never overwrites them); version 3 adds
-  `rackPresets` and `impulseResponses` (the DSP rack).
+  `rackPresets` and `impulseResponses` (the DSP rack); version 4 adds `trackOverrides` (tapped tempo, this device only).
   Schema changes are a new `db.version(n)` with an upgrade — never edit an existing version.
 - The catalog is the offline source of truth for the library view; `trackCache` stays the audio store.
   Remote rows are `source: 'library'`; host-trashed rows stay with `trashed: true` and are hidden.
@@ -235,20 +237,25 @@ Player (5 s after mount) → import('analysis/instance') → TrackAnalysisSchedu
       tags:  probeMedia + readProbeMetadata (ranged head reads) | parseBlob for folder files
       full:  offline cache / File / streamBody(priority low) → FLAC (wasm-audio-decoders) or WAVE
              → ProgramMeter (dsp-chain.wasm program_*: BS.1770-4 integrated, EBU 3342 LRA, true peak)
+             + features_* (dsp_features.h: onset envelope → tempo, beat grid; pitch classes → key, Camelot)
              + WaveformCollector (min/max pairs → Int8, gpu-chores pyramid on read)
-  → catalog `analysis` (small, merged into rows) + `analysisData` (waveform, gating histogram) + `artwork` (SHA-256)
+  → catalog `analysis` (small, merged into rows) + `analysisData` (waveform, gating histogram, beats) + `artwork` (SHA-256)
 ```
 
 - Order: full pass for folder and cached tracks (no network), tags pass for every other library row, full
   pass for played rows, then (Settings → "Analyze whole library") the rest. Resumable: the queue is derived
   from the tables, valid while `ANALYZER_VERSION` (`analysis/protocol.ts`) and the file signature
-  (`analysisSignature`: url + size, or folder size + mtime) hold. Bump the version when results change.
+  (`analysisSignature`: url + size, or folder size + mtime) hold. Bump the version when results change;
+  rows from `ANALYZER_USABLE_VERSION` on keep serving their fields until the new full pass (a bump must not re-read the
+  whole library's tags). Beat sync asks for the successor's grid (`PlaybackEngine.setBeatGridRequester` →
+  `TrackAnalysisScheduler.request`): that one track gets a full pass first, over the network if need be.
 - Playback first: `hold` while the transport is `loading` or for 30 s after an engine underrun, `background`
   (half a core, ≤ 4× real time, so a download stays near CD-FLAC 4× ≈ 5.6 Mbit/s) while playing; the current track is never analysed while it is current.
 - Merge (`catalog/trackAnalysis.ts`, `applyAnalysis`): analysis fills only fields the host / scan left empty;
   a title equal to the file name is replaced by the tag title. ReplayGain: host > file tags > derived
   ReplayGain 2.0 (−18 LUFS). Album gain merges the tracks' gating histograms (`refreshAlbumGains`), only when
-  every track of the album has a full pass. The library view, the aggregates and playback all see merged rows.
+  every track of the album has a full pass. Tempo: tapped (`trackOverrides`, `effectiveTempo`) > host > measured; key: host >
+  measured; the beat grid is only ever measured. `analysis/musical.ts` holds keys, Camelot distance, harmonic matches, taps. The library view, the aggregates and playback all see merged rows.
 - `dsp_loudness.h` `DspLoudnessProgram` matches libebur128 1.2.6 (exact mode) to < 1e-4 LU integrated and
   < 0.01 LU LRA; `tests/native/dsp_loudness_test.cpp` pins the EBU Tech 3341 / 3342 cases.
 - The scrubber falls back to the stored waveform (`useStoredWaveform`) when the output has no decoded PCM.
@@ -281,7 +288,7 @@ Server rewrites must serve `<base>/service-worker.js` as JS, not the SPA fallbac
 ## WASM builds
 
 ```bash
-npm run build:wasm:dsp     # public/dsp-chain.wasm: dsp_chain.h (+ dsp_graph.h rack) + dsp_fft.h + dsp_loudness.h + engine_mixer.h + dsp_sinc.h
+npm run build:wasm:dsp     # public/dsp-chain.wasm: dsp_chain.h (+ dsp_graph.h rack) + dsp_fft.h + dsp_loudness.h + engine_mixer.h + dsp_sinc.h + dsp_features.h
 npm run build:projectm     # optional Milkdrop host
 npm run verify:wasm        # CI artifact check
 ```
@@ -312,6 +319,7 @@ ffmpeg, WebGPU or Tailwind. Its only links into the app are `DEFAULT_EQ_BANDS` a
 
 - `docs/ARCHITECTURE.md` — system diagram
 - `docs/AUDIO_BACKENDS.md` — backend selection
+- `docs/TEMPO_AND_KEY.md` — tempo, beat grid, key: accuracy, tap tempo, harmonic next, library decision
 - `docs/API.md` — REST + projectM embed
 - `docs/LISTENING_ROOMS.md` — synced listening rooms
 - `docs/EMBED.md` — embeddable mini player

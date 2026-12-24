@@ -3,7 +3,9 @@
 import { createAudioBackend } from '../audio/createAudioBackend';
 import { sharedAudioContextManager } from '../audio/AudioContextManager';
 import { recordPlay } from '../api/songApi';
+import { getCatalogDb } from '../catalog/db';
 import { recordLibraryPlay } from '../catalog/libraryRows';
+import { catalogKeyOf, readBeatGrid } from '../catalog/trackAnalysis';
 import { enrichTrackReplayGain } from '../hooks/useReplayGainApplication';
 import { getPreferredStorageUrls } from '../utils/audioUtils';
 import { createProjectMPCMFeed, notifyInAppProjectMTrackChange } from '../utils/projectMBridge';
@@ -27,6 +29,10 @@ export function browserEngineDeps(): EngineDeps {
     readLocalFile: readLocalTrack,
     resolveLocalFile: (track) => resolveLocalFile(track),
     readSavedPosition: (id) => readSavedPosition(id),
+    readBeatGrid: async (track) => {
+      const key = catalogKeyOf(track);
+      return key ? readBeatGrid(getCatalogDb(), key) : null;
+    },
     attachVisualizerFeed: () => createProjectMPCMFeed(() => sharedAudioContextManager.getAnalyser()),
     onTrackChange: notifyInAppProjectMTrackChange,
     now: () => performance.now(),

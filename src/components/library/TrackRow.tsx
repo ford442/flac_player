@@ -1,11 +1,12 @@
 import React from 'react';
+import { formatBpm } from '../../analysis/musical';
 import { StarRating } from '../StarRating';
 import { OfflineBadge } from '../OfflineCache';
 import { formatDate, formatDuration, formatReplayGainBadge, trackItemLabel } from './trackFormat';
 import type { TrackItemProps } from './trackItem';
 import { isLibraryTrack } from '../../types/track';
 
-export const TRACK_ROW_COLUMNS = ['Title', 'Author', 'Rating', 'Tags', 'RG', 'Duration', 'Plays', 'Added', 'Offline'] as const;
+export const TRACK_ROW_COLUMNS = ['Title', 'Author', 'Rating', 'Tags', 'RG', 'BPM', 'Key', 'Duration', 'Plays', 'Added', 'Offline'] as const;
 
 /** List row. `editor` (a TrackEditor) opens in a full-width row underneath. */
 export const TrackRow: React.FC<TrackItemProps> = ({
@@ -63,6 +64,12 @@ export const TrackRow: React.FC<TrackItemProps> = ({
         </td>
         <td className="p-3 text-gray-400 font-mono text-xs">
           {formatReplayGainBadge(track) ?? '—'}
+        </td>
+        <td className="p-3 text-gray-400 font-mono text-xs" title={track.bpmTapped ? 'Tapped tempo' : undefined}>
+          {track.bpm ? formatBpm(track.bpm) : '—'}
+        </td>
+        <td className="p-3 text-gray-400 font-mono text-xs whitespace-nowrap">
+          {track.camelot ? <>{track.camelot} <span className="text-gray-300">{track.key}</span></> : '—'}
         </td>
         <td className="p-3 text-gray-400">{formatDuration(track.duration)}</td>
         <td className="p-3 text-gray-400">{track.play_count || 0}</td>

@@ -1,16 +1,18 @@
 // Deck / gapless scheduling: the successor. It opens on the deck the current track is not
-// on and is queued in the mixer behind it (gapless, or a crossfade); a load of the same
+// on and is queued in the mixer behind it (gapless, a crossfade, or on the beat); a load of the same
 // key promotes it, a settings change or a new queue pick withdraws it.
 
 import { abortError, isAbortError, throwIfAborted } from '../../utils/abort';
 import {
+  DEFAULT_BEAT_SYNC_BARS,
   DEFAULT_CROSSFADE_MS,
   DEFAULT_GAPLESS_MODE,
   isGaplessActive,
   overlapSeconds,
   type GaplessSettings,
 } from '../../types/gapless';
-import type { AudioSource, PreloadOptions, PreloadRequest } from '../../types/audio';
+import type { AudioSource, PreloadOptions, PreloadRequest, TransitionBeats } from '../../types/audio';
+import { planBeatSync, type BeatSyncPlan } from './beatSync';
 import { awaitOpened, releaseDeck, type DeckBook, type DeckEntry } from './deckBook';
 import { postProcessor, type EngineInstance } from './engineInstance';
 import type { ResolvedSource } from './engineSources';
@@ -25,6 +27,8 @@ export interface PreloadState {
   running: boolean;
   /** It could not be opened: the engine's load of that track reports why. */
   failed: boolean;
+  /** The grids to mix it in by, once known. */
+  beats: TransitionBeats | null;
 }
 
 /** What the scheduler reads from (and tells) the backend. */
@@ -58,7 +62,7 @@ export class PreloadScheduler {
     signal?.addEventListener('abort', () => {
       if (this.state?.abort === abort) this.clear();
     }, { once: true });
-    const state: PreloadState = { request, abort, entry: null, queued: false, running: false, failed: false };
+    const state: PreloadState = { request, abort, entry: null, queued: false, running: false, failed: false, beats: null };
     this.state = state;
     this.run(state);
   }
@@ -81,6 +85,13 @@ export class PreloadScheduler {
     this.gapless = settings;
     if (!isGaplessActive(settings)) this.clear();
     else this.requeue();
+  }
+
+  /** The grids for the successor `key` arrived or changed. */
+  setBeats(key: string, beats: TransitionBeats): void {
+    if (this.state?.request.key !== key || JSON.stringify(this.state.beats) === JSON.stringify(beats)) return;
+    this.state.beats = beats;
+    if (this.gapless.mode === 'beat-sync' && this.state.entry) this.requeue();
   }
 
   /** The deck a new load takes: never the kept successor's, else not the current track's. */
@@ -151,9 +162,22 @@ export class PreloadScheduler {
       pre.queued = false;
       return;
     }
-    const fadeFrames = Math.round(overlapSeconds(this.gapless) * entry.instance.context.sampleRate);
-    postProcessor(entry.instance, { type: 'queue', deck: entry.deck, gen: entry.gen, fadeFrames });
+    const { sampleRate } = entry.instance.context;
+    const fadeFrames = Math.round(overlapSeconds(this.gapless) * sampleRate);
+    postProcessor(entry.instance, {
+      type: 'queue', deck: entry.deck, gen: entry.gen, fadeFrames, beats: this.planBeats(cur, entry, pre.beats, sampleRate),
+    });
     pre.queued = true;
+  }
+
+  private planBeats(cur: DeckEntry, next: DeckEntry, beats: TransitionBeats | null, sampleRate: number): BeatSyncPlan | null {
+    if (this.gapless.mode !== 'beat-sync' || !beats) return null;
+    return planBeatSync(
+      { grid: beats.current, duration: cur.duration },
+      { grid: beats.next, duration: next.duration },
+      this.gapless.beatSyncBars ?? DEFAULT_BEAT_SYNC_BARS,
+      sampleRate,
+    );
   }
 
   private run(state: PreloadState): void {

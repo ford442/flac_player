@@ -11,13 +11,15 @@
 // for every backend. No pthread; each instance has one calling thread, so the
 // atomics in DspParams are uncontended. An instance has one role: the speaker
 // chain worklet (process, stretch), a main-thread analysis instance
-// (fft_spectrum, loudness_*), the track analysis worker (program_*), the engine processor's mixer (mixer_*), the
-// engine worker's converters (converter_*), or the rack worker (src/workers/rackWorker.ts:
+// (fft_spectrum, loudness_*), the track analysis worker (program_*, features_*: the
+// rhythm and key analysis of src/engine/dsp_features.h), the engine processor's mixer
+// (mixer_*), the engine worker's converters (converter_*), or the rack worker (src/workers/rackWorker.ts:
 // converter_* to resample impulse responses, process + program_* to loudness-match A/B). One module keeps dsp_chain.h
 // compiled once; a role's statics are idle in the others.
 
 #include <emscripten/emscripten.h>
 #include "../engine/dsp_chain.h"
+#include "../engine/dsp_features.h"
 #include "../engine/dsp_fft.h"
 #include "../engine/dsp_loudness.h"
 #include "../engine/engine_mixer.h"
@@ -273,6 +275,55 @@ uint32_t* program_block_counts_ptr() { return g_program.blocks.count; }
 EMSCRIPTEN_KEEPALIVE
 double* program_block_energy_ptr() { return g_program.blocks.energy; }
 
+// Tempo, beat grid and key of a file for the track analysis worker (src/analysis/programMeter.ts).
+static DspFeatures* g_features = nullptr;
+static double g_featureResult[16];
+
+/**
+ * Start a file. The first call allocates (DSP_FEATURES_HEAP_BUDGET, once); 0 when it
+ * cannot, as in an instance that already sized the stretcher and the rack.
+ */
+EMSCRIPTEN_KEEPALIVE
+int features_configure(int channels, int sampleRate) {
+    return dsp_features_configure(g_features, channels, sampleRate) ? 1 : 0;
+}
+
+/** Feed the first `numFloats` of scratch (interleaved, read-only): the same PCM as program_push. */
+EMSCRIPTEN_KEEPALIVE
+void features_push(int numFloats) {
+    if (numFloats > DSP_WASM_SCRATCH_FLOATS) numFloats = DSP_WASM_SCRATCH_FLOATS;
+    if (g_features != nullptr && numFloats > 0) dsp_features_push(*g_features, g_scratch, numFloats);
+}
+
+/**
+ * Analyse what was pushed. Returns 16 doubles: tempo found, BPM, confidence, grid
+ * confidence, beat period, first beat, first downbeat, last beat (seconds), drift, key
+ * found, tonic (0 = C), minor, Camelot number, key confidence, tuning (cents), 0.
+ */
+EMSCRIPTEN_KEEPALIVE
+double* features_finish() {
+    for (double& v : g_featureResult) v = 0.0;
+    if (g_features == nullptr) return g_featureResult;
+    dsp_features_finish(*g_features);
+    const DspTempo& t = g_features->tempo;
+    const DspKey& k = g_features->key;
+    if (t.found) {
+        const double tempo[9] = {1.0, t.bpm, t.confidence, t.gridConfidence, t.period, t.firstBeat, t.firstDownbeat, t.lastBeat, t.drift ? 1.0 : 0.0};
+        std::copy_n(tempo, 9, g_featureResult);
+    }
+    if (k.found) {
+        const double key[6] = {1.0, (double)k.tonic, k.minor ? 1.0 : 0.0, (double)dsp_key_camelot(k.tonic, k.minor), k.confidence, k.tuningCents};
+        std::copy_n(key, 6, g_featureResult + 9);
+    }
+    return g_featureResult;
+}
+
+/** Tracked beats of the last features_finish(), and their times (f32, seconds). */
+EMSCRIPTEN_KEEPALIVE
+int features_beats() { return g_features != nullptr ? g_features->tempo.beats : 0; }
+
+EMSCRIPTEN_KEEPALIVE
+float* features_beats_ptr() { return g_features != nullptr ? g_features->tempo.beat : nullptr; }
 
 // --- engine mixer (src/engine/engine_mixer.h) -------------------------------------
 
@@ -309,6 +360,17 @@ void mixer_stop() { engine_mix_stop(g_mixer); }
 /** `deck` follows the current one; fadeFrames 0 = gapless. */
 EMSCRIPTEN_KEEPALIVE
 void mixer_queue(int deck, int fadeFrames) { engine_mix_queue(g_mixer, deck, fadeFrames); }
+
+/**
+ * `deck` comes in on the beat: at the current deck's position `startAt` (or whole
+ * `barFrames` later, up to `lastStartAt`), at `rate` for `fadeFrames`, back to 1x within
+ * `glideFrames`. `fallbackFade` as mixer_queue's fadeFrames when that cannot be.
+ */
+EMSCRIPTEN_KEEPALIVE
+void mixer_queue_beats(int deck, int fallbackFade, double startAt, double barFrames, double lastStartAt, int fadeFrames,
+                       int glideFrames, double rate) {
+    engine_mix_queue_beats(g_mixer, deck, fallbackFade, startAt, barFrames, lastStartAt, fadeFrames, glideFrames, rate);
+}
 
 EMSCRIPTEN_KEEPALIVE
 void mixer_unqueue() { engine_mix_unqueue(g_mixer); }
@@ -393,8 +455,8 @@ int converter_pull(int slot, int maxFrames) {
 }
 
 // --- memory budget (scripts/wasm-flags.sh standalone-dsp) ---------------------------
-// The module's memory is fixed (growth off): static data, the stack and the two heap
-// users must all fit. A budget that does not is a compile error here.
+// The module's memory is fixed (growth off): static data, the stack and the heap users of
+// one role must all fit. A budget that does not is a compile error here.
 
 #if !defined(DSP_WASM_MEMORY_BYTES) || !defined(DSP_WASM_STACK_BYTES)
 #error "compile with the standalone-dsp profile (scripts/wasm-flags.sh)"
@@ -412,3 +474,6 @@ static_assert(sizeof g_scratch + sizeof g_fftOut + sizeof g_dspParams + sizeof g
 static_assert(DSP_WASM_STATIC_BUDGET + DSP_WASM_STACK_BYTES + DSP_STRETCH_HEAP_BUDGET + DSP_CONV_HEAP_BUDGET
                   <= DSP_WASM_MEMORY_BYTES,
               "static data, stack and heap budgets exceed the module's fixed memory");
+// The analysis worker's instance never sizes the stretcher or the rack: its heap is this instead.
+static_assert(DSP_WASM_STATIC_BUDGET + DSP_WASM_STACK_BYTES + DSP_FEATURES_HEAP_BUDGET <= DSP_WASM_MEMORY_BYTES,
+              "the rhythm and key analysis does not fit the module's fixed memory");

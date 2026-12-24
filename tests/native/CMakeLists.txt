@@ -2,8 +2,8 @@
 #   npm run test:native     (scripts/test-native.sh: configure, build, ctest)
 #
 # Covers src/engine/engine_mixer.h (the two-deck mixer) and dsp_sinc.h (the rate
-# converter), the scalar path of dsp_chain.h, dsp_limiter.h and dsp_loudness.h. The *_golden.cpp tests need wasm
-# SIMD and stay on em++ (npm run test:dsp-golden). compile_commands.json lands
+# converter), the scalar path of dsp_chain.h, dsp_limiter.h, dsp_loudness.h and the
+# rhythm / key analysis (dsp_features.h). The *_golden.cpp tests need wasm SIMD and stay on em++ (npm run test:dsp-golden). compile_commands.json lands
 # in .build/native for clangd (see .clangd).
 cmake_minimum_required(VERSION 3.16)
 project(flac_player_native_tests CXX)
@@ -31,5 +31,7 @@ foreach(src ${NATIVE_TESTS})
   add_executable(${name} ${src})
   # The em++ release build does not enable these; the engine headers must stay clean.
   target_compile_options(${name} PRIVATE -Wall -Wextra -Werror)
+  # Labelled loops of dsp_features_test.cpp.
+  target_compile_definitions(${name} PRIVATE RHYTHM_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/rhythm")
   add_test(NAME ${name} COMMAND ${name})
 endforeach()

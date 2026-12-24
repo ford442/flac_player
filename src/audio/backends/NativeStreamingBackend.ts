@@ -454,6 +454,7 @@ export class NativeStreamingBackend extends BaseAudioBackend implements AudioBac
       pitchHold: true,
       gapless: true,
       crossfade: true,
+      beatSync: false,
       sinkId: isAudioContextSinkSupported(),
       localFiles: false,
     };

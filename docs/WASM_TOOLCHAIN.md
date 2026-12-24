@@ -61,7 +61,7 @@ means rebuilding the graphs and committing their artifacts and `*.sha256`.
 
 | Profile | Script | Output | Codegen | Heap |
 |---|---|---|---|---|
-| `standalone-dsp` (speaker DSP, pitch hold, DSP rack, engine mixer, sinc converter, FFT, loudness) | `scripts/build-dsp-wasm.sh`, `scripts/test-dsp-golden.sh` | `public/dsp-chain.*` | `-O3 -DNDEBUG -msimd128 -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics` | 10 MiB fixed (`STANDALONE_WASM`, no growth; budget next to the constant), 64 KiB stack |
+| `standalone-dsp` (speaker DSP, pitch hold, DSP rack, engine mixer, sinc converter, FFT, loudness, tempo and key) | `scripts/build-dsp-wasm.sh`, `scripts/test-dsp-golden.sh` | `public/dsp-chain.*` | `-O3 -DNDEBUG -msimd128 -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics` | 10 MiB fixed (`STANDALONE_WASM`, no growth; budget next to the constant), 64 KiB stack |
 | `projectm` (video host) | `scripts/build-projectm-wasm.sh` | `public/projectm/projectm-host.*` | `-O2` | 16 MiB initial (default), growth, **256 MiB max** |
 
 `npm run test:dsp-golden` compiles `tests/native/*_golden.cpp` with the
@@ -91,7 +91,9 @@ memory for its life. When a stage needs more heap, raise `INITIAL_MEMORY` in the
 (`dsp_stretch_golden.cpp` measures the stretcher's peak on wasm32). A budget that no
 longer fits does not compile: `dsp_stretch.h` and `dsp_convolver.h` `static_assert`
 their worst case against their heap budget, and `dsp_wasm_entry.cpp` asserts static
-data + stack + both heaps against the profile's memory size.
+data + stack + both heaps against the profile's memory size. The track analysis worker's instance never
+sizes those two; it takes 6.3 MiB of the same heap for tempo and key (`DSP_FEATURES_HEAP_BUDGET`,
+`dsp_features.h`), asserted the same way.
 
 Why every growable heap has a `MAXIMUM_MEMORY`: without one, Emscripten lets
 growth reach 2 GiB. #212 fixed that for playback; projectM had the same footgun

@@ -1,6 +1,6 @@
 // Track analysis off the main thread: tags, artwork, exact length, loudness
-// (integrated, range, true peak) and the scrubber waveform of library and local-folder
-// tracks. src/analysis/analysisScheduler.ts picks the jobs and writes the results;
+// (integrated, range, true peak), tempo, beat grid, key and the scrubber waveform of
+// library and local-folder tracks. src/analysis/analysisScheduler.ts picks the jobs and writes the results;
 // this thread only reads files and measures them, one job at a time, at the pace the
 // scheduler sets (it holds while a track loads and keeps to a share of a core while
 // one plays).
@@ -179,7 +179,7 @@ ctx.onmessage = (event) => {
   switch (msg.type) {
     case 'init':
       try {
-        meter = new ProgramMeter(instantiateProgramWasm(msg.wasm));
+        meter = new ProgramMeter(instantiateProgramWasm(msg.wasm), true);
       } catch (err) {
         console.warn('[trackAnalysisWorker] dsp-chain.wasm unusable', err);
       }

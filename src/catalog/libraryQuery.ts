@@ -2,6 +2,7 @@
 // hosts' `GET /api/songs` (rating_gte, any-of tags, untagged, substring search), so the
 // view is the same online and offline.
 
+import { camelotDistance } from '../analysis/musical';
 import type { LibraryStats, PlaylistTrack, SortBy, TagInfo } from '../types/library';
 import type { CatalogTrack } from './db';
 
@@ -11,7 +12,19 @@ export interface LibraryFilters {
   tags: string[];
   untaggedOnly: boolean;
   sortBy: SortBy;
+  /** Tempo range, beats per minute; 0 leaves that end open. */
+  bpmMin?: number;
+  bpmMax?: number;
+  /** Camelot code; '' for any key. */
+  camelot?: string;
+  /** Also the keys that mix with `camelot` (one step on the wheel, or the relative key). */
+  compatibleKeys?: boolean;
 }
+
+/** The tempo and key part of the filters, with nothing left out. */
+export type MixFilter = Required<Pick<LibraryFilters, 'bpmMin' | 'bpmMax' | 'camelot' | 'compatibleKeys'>>;
+
+export const DEFAULT_MIX_FILTER: MixFilter = { bpmMin: 0, bpmMax: 0, camelot: '', compatibleKeys: false };
 
 export const DEFAULT_LIBRARY_FILTERS: LibraryFilters = {
   search: '', minRating: 0, tags: [], untaggedOnly: false, sortBy: 'date',
@@ -34,12 +47,24 @@ function matchesSearch(t: CatalogTrack, needle: string): boolean {
     || (t.tags ?? []).some((tag) => tag.toLowerCase().includes(needle));
 }
 
+/** The host knows nothing of these: a track without a measured tempo / key does not match. */
+function matchesTempoAndKey(t: CatalogTrack, f: LibraryFilters): boolean {
+  // Compared as shown: 127.96 counts as 128.
+  const bpm = t.bpm ? Math.round(t.bpm * 10) / 10 : 0;
+  if (f.bpmMin && !(bpm >= f.bpmMin)) return false;
+  if (f.bpmMax && !(bpm > 0 && bpm <= f.bpmMax)) return false;
+  if (!f.camelot) return true;
+  if (!t.camelot) return false;
+  return f.compatibleKeys ? camelotDistance(f.camelot, t.camelot) !== null : t.camelot === f.camelot;
+}
+
 export function filterTracks(rows: readonly CatalogTrack[], f: LibraryFilters): CatalogTrack[] {
   const needle = f.search.trim().toLowerCase();
   return rows.filter((t) => !t.trashed
     && (f.minRating <= 0 || (t.rating ?? 0) >= f.minRating)
     && (f.tags.length === 0 || f.tags.some((tag) => t.tags?.includes(tag)))
     && (!f.untaggedOnly || !t.tags?.length)
+    && matchesTempoAndKey(t, f)
     && (!needle || matchesSearch(t, needle)));
 }
 
@@ -55,7 +80,16 @@ const byString = (pick: (t: CatalogTrack) => string | undefined) =>
 const byNumber = (pick: (t: CatalogTrack) => number | undefined) =>
   (a: CatalogTrack, b: CatalogTrack) => (pick(a) ?? 0) - (pick(b) ?? 0);
 
-/** Descending, like the hosts' default `sort_desc=true`; `name` sorts A→Z. */
+/** Ascending; two infinities are equal (their difference is NaN). */
+const compareNumbers = (a: number, b: number) => (a === b ? 0 : a - b);
+
+/** Around the Camelot wheel: 1A, 1B, 2A … 12B; tracks without a key last. */
+const wheelOrder = (t: CatalogTrack) => (t.camelot ? parseInt(t.camelot, 10) * 2 + (t.camelot.endsWith('B') ? 1 : 0) : Infinity);
+
+/**
+ * Descending, like the hosts' default `sort_desc=true`; `name` sorts A→Z, `bpm` slowest
+ * first and `key` around the wheel (what is missing comes last).
+ */
 export function sortTracks(rows: CatalogTrack[], sortBy: SortBy, seed = 0): CatalogTrack[] {
   const out = [...rows];
   switch (sortBy) {
@@ -64,6 +98,8 @@ export function sortTracks(rows: CatalogTrack[], sortBy: SortBy, seed = 0): Cata
     case 'play_count': return out.sort(byNumber((t) => t.play_count)).reverse();
     case 'last_played': return out.sort(byString((t) => t.last_played)).reverse();
     case 'genre': return out.sort(byString((t) => t.genre?.toLowerCase()));
+    case 'bpm': return out.sort((a, b) => compareNumbers(a.bpm || Infinity, b.bpm || Infinity));
+    case 'key': return out.sort((a, b) => compareNumbers(wheelOrder(a), wheelOrder(b)) || compareNumbers(a.bpm || Infinity, b.bpm || Infinity));
     case 'random': return out.sort((a, b) => shuffleKey(a.id, seed) - shuffleKey(b.id, seed));
     case 'date':
     default: return out.sort(byNumber((t) => t.addedAt)).reverse();

@@ -4,6 +4,7 @@ import { useQueue, useTransport } from '../../player/selectors';
 
 // Closed it renders nothing, so its code loads on first open.
 const QueuePanel = lazy(() => import(/* webpackChunkName: "queue-panel" */ '../QueuePanel').then((m) => ({ default: m.QueuePanel })));
+const HarmonicNext = lazy(() => import(/* webpackChunkName: "queue-panel" */ '../queue/HarmonicNext').then((m) => ({ default: m.HarmonicNext })));
 
 /** QueuePanel bound to the player store; used by the queue drawer and the queue tab. */
 export const PlayerQueuePanel: React.FC<{ isOpen: boolean; onClose: () => void }> = ({ isOpen, onClose }) => {
@@ -26,6 +27,7 @@ export const PlayerQueuePanel: React.FC<{ isOpen: boolean; onClose: () => void }
       onDownloadQueue={actions.downloadQueue ? () => void actions.downloadQueue?.() : undefined}
       onReorderQueue={actions.reorderQueue}
       shuffle={shuffle} repeatMode={repeatMode} onToggleRepeat={actions.cycleRepeat}
+      suggestions={<HarmonicNext />}
     />
     </Suspense>
   );

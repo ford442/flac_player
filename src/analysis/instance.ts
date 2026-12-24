@@ -33,9 +33,12 @@ export function startTrackAnalysis(engine: PlaybackEngine): void {
     cachedUrls: () => new Set(getCachedTrackList().map((e) => e.url)),
     isOnline: () => typeof navigator === 'undefined' || navigator.onLine !== false,
     getUnderruns: () => engine.getUnderruns(),
+    onMeasured: () => engine.refreshBeats(),
   });
   const onOnline = () => scheduler.markDirty();
   window.addEventListener('online', onOnline);
+  // Beat sync: the next track's grid has to be there before the transition.
+  engine.setBeatGridRequester((track) => scheduler.request(track));
   setTrackAnalysisHandle({
     getProgress: () => scheduler.getProgress(),
     subscribe: (listener) => scheduler.subscribe(listener),
@@ -43,6 +46,7 @@ export function startTrackAnalysis(engine: PlaybackEngine): void {
     setPaused: (paused) => scheduler.setPaused(paused),
     stop: () => {
       window.removeEventListener('online', onOnline);
+      engine.setBeatGridRequester(null);
       scheduler.stop();
     },
   });

@@ -25,7 +25,7 @@ Last updated: December 2026
 | Backend factory | `src/audio/createAudioBackend.ts` |
 | Engine output (default) | `src/audio/engine/EngineBackend.ts` (control; + `engineInstance.ts`, `engineSources.ts`, `deckBook.ts`, `preloadScheduler.ts`), `src/workers/engineWorker.ts` (reads, decode, conversion), `src/audio/worklets/engineProcessor.ts` (mixer) |
 | Engine rings / messages | `src/audio/engine/engineRing.ts` (SAB + Atomics, MessagePort chunks), `src/audio/engine/engineProtocol.ts` |
-| Engine C++ | `src/engine/engine_mixer.h` (two decks, gapless, crossfade, varispeed), `src/engine/dsp_sinc.h` (converter) |
+| Engine C++ | `src/engine/engine_mixer.h` (two decks, gapless, crossfade, beat sync, varispeed), `src/engine/dsp_sinc.h` (converter), `src/engine/dsp_features.h` (tempo, beat grid, key; offline) |
 | Native streaming | `src/audio/backends/NativeStreamingBackend.ts` |
 | projectM PCM feed | `createProjectMPCMFeed` (`src/utils/projectMBridge.ts`), an analysis-ring reader |
 | Library / API client | `src/api/http.ts`, `src/api/songApi.ts`, `src/api/library.ts` (TanStack Query) |

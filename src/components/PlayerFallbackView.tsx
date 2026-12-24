@@ -62,7 +62,7 @@ export const PlayerFallbackView: React.FC<PlayerFallbackViewProps> = ({
     library: libraryTracks, displayedLibrary, allTags, stats, isLoadingLibrary, fastMirrorCount,
     backendStatus, refresh, isResyncingLibrary, triggerLibraryResync,
     searchQuery, setSearchQuery, minRating, setMinRating, selectedTags, setSelectedTags,
-    untaggedOnly, setUntaggedOnly, sortBy, setSortBy, storageSourceFilter, setStorageSourceFilter,
+    untaggedOnly, setUntaggedOnly, mixFilter, setMixFilter, sortBy, setSortBy, storageSourceFilter, setStorageSourceFilter,
     localCount, updateTrack, trashTrack,
   } = library;
 
@@ -115,6 +115,7 @@ export const PlayerFallbackView: React.FC<PlayerFallbackViewProps> = ({
           libraryCount={libraryTracks.length} playlistCount={playlists.local.length + playlists.cloud.length}
           minRating={minRating} setMinRating={setMinRating}
           untaggedOnly={untaggedOnly} setUntaggedOnly={setUntaggedOnly}
+          mixFilter={mixFilter} setMixFilter={setMixFilter}
           sortBy={sortBy} setSortBy={setSortBy}
           storageSourceFilter={storageSourceFilter} setStorageSourceFilter={setStorageSourceFilter}
           fastMirrorCount={fastMirrorCount} localCount={localCount}
@@ -177,6 +178,7 @@ export const PlayerFallbackView: React.FC<PlayerFallbackViewProps> = ({
                 preservePitch={audio.preservePitch} setPreservePitch={audio.setPreservePitch}
                 gaplessMode={audio.gaplessMode} setGaplessMode={audio.setGaplessMode}
                 crossfadeMs={audio.crossfadeMs} setCrossfadeMs={audio.setCrossfadeMs}
+                beatSyncBars={audio.beatSyncBars} setBeatSyncBars={audio.setBeatSyncBars}
                 replayGainMode={audio.replayGainMode} setReplayGainMode={audio.setReplayGainMode}
                 replayGainLimiter={audio.replayGainLimiter} setReplayGainLimiter={audio.setReplayGainLimiter}
                 replayGainPreampDb={audio.replayGainPreampDb} setReplayGainPreampDb={audio.setReplayGainPreampDb}

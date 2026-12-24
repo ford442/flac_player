@@ -38,6 +38,7 @@ import type {
   PreloadOptions,
   PreloadRequest,
   SyncClock,
+  TransitionBeats,
 } from '../../types/audio';
 import { BaseAudioBackend } from '../backends/BaseAudioBackend';
 import { abandonDecks, awaitOpened, DeckBook, Playhead, releaseDeck, reportsOn, seekDeck, type DeckEntry, type DeckStamp } from './deckBook';
@@ -204,7 +205,7 @@ export class EngineBackend extends BaseAudioBackend implements AudioBackend {
         this.notifyStateChange();
         break;
       case 'transition':
-        this.onTransition(inst, msg.deck, msg.gen);
+        this.onTransition(inst, msg.deck, msg.gen, msg.kind === 'beat-sync');
         break;
       case 'released': {
         // The previous deck is silent: let its job go.
@@ -238,8 +239,8 @@ export class EngineBackend extends BaseAudioBackend implements AudioBackend {
     }
   }
 
-  /** The mixer's playhead entered the queued deck. */
-  private onTransition(inst: EngineInstance, deck: number, gen: number): void {
+  /** The mixer's playhead entered the queued deck; `midTrack`: the previous one has not ended yet. */
+  private onTransition(inst: EngineInstance, deck: number, gen: number, midTrack: boolean): void {
     const entry = entryFor(inst, deck, gen);
     if (!entry || !this.preloads.consume(entry)) {
       // The successor was withdrawn after the mixer had already read into it: end the
@@ -257,10 +258,11 @@ export class EngineBackend extends BaseAudioBackend implements AudioBackend {
     this.ended = false;
     this.playhead.hold(0);
     if (previous && previous !== entry && previous.instance === inst) {
-      // Its frames are all in its ring already (the mixer saw its end), so the job can go.
-      // The deck stays busy until 'released': a crossfade still reads the ring.
+      // The deck stays busy until 'released': a crossfade still reads the ring. Its frames
+      // are all in there already when the mixer saw its end, so the job can go; a fade on
+      // the beat starts earlier, and the job goes with the deck.
       previous.releasing = true;
-      postWorker(inst, { type: 'cancel', deck: previous.deck, gen: previous.gen });
+      if (!midTrack) postWorker(inst, { type: 'cancel', deck: previous.deck, gen: previous.gen });
     }
     this.notifyStateChange();
     this.onEndedCallback?.({ alreadyPlayingNext: true });
@@ -330,6 +332,10 @@ export class EngineBackend extends BaseAudioBackend implements AudioBackend {
 
   clearPreload(): void {
     this.preloads.clear();
+  }
+
+  override setTransitionBeats(key: string, beats: TransitionBeats): void {
+    this.preloads.setBeats(key, beats);
   }
 
   setGaplessSettings(settings: GaplessSettings): void {
@@ -457,6 +463,7 @@ export class EngineBackend extends BaseAudioBackend implements AudioBackend {
       pitchHold: this.manager.pitchHoldAvailable(),
       gapless: playable,
       crossfade: playable,
+      beatSync: playable,
       sinkId: isAudioContextSinkSupported(),
       localFiles: playable,
     };

@@ -84,6 +84,8 @@ export async function runAnalysisJob(job: AnalysisJob, deps: JobDeps, signal: Ab
       loudness: measured.loudness,
       histogram: measured.histogram,
       waveform: measured.waveform,
+      ...(measured.musical ? { musical: measured.musical } : {}),
+      ...(measured.beats ? { beats: measured.beats } : {}),
     };
   } catch (err) {
     if (signal.aborted) throw err;

@@ -19,8 +19,10 @@ import {
   type ProcessorToMain,
   type WorkerToProcessor,
 } from '../engine/engineProtocol';
+import type { BeatSyncPlan } from '../engine/beatSync';
 import { PortRingReader, SharedRingReader, type RingReader } from '../engine/engineRing';
 import {
+  MIX_EV_BEAT_FADE,
   MIX_EV_BOUNDARY,
   MIX_EV_CROSSFADE,
   MIX_EV_ENDED,
@@ -51,7 +53,15 @@ interface DeckRef {
 
 interface QueuedRef extends DeckRef {
   fadeFrames: number;
+  /** A new plan is a new object (it arrived in a new message). */
+  beats: BeatSyncPlan | null;
 }
+
+const TRANSITION_KINDS = {
+  [MIX_EV_BOUNDARY]: 'gapless',
+  [MIX_EV_CROSSFADE]: 'crossfade',
+  [MIX_EV_BEAT_FADE]: 'beat-sync',
+} as const;
 
 function sameRef(a: DeckRef | null, b: DeckRef | null): boolean {
   return a === b || (!!a && !!b && a.deck === b.deck && a.gen === b.gen);
@@ -74,6 +84,8 @@ class EngineProcessor extends AudioWorkletProcessor {
   /** What the mixer is doing. */
   private current: DeckRef | null = null;
   private queued: QueuedRef | null = null;
+  /** The deck fading out under `current`. */
+  private fading: DeckRef | null = null;
   private playing = false;
   private framesSinceReport = 0;
   private readonly reportEvery: number;
@@ -115,7 +127,7 @@ class EngineProcessor extends AudioWorkletProcessor {
         if (this.wantNext && this.wantNext.deck === msg.deck) this.wantNext = null;
         break;
       case 'queue':
-        this.wantNext = { deck: msg.deck, gen: msg.gen, fadeFrames: Math.max(0, msg.fadeFrames | 0) };
+        this.wantNext = { deck: msg.deck, gen: msg.gen, fadeFrames: Math.max(0, msg.fadeFrames | 0), beats: msg.beats };
         break;
       case 'unqueue':
         this.wantNext = null;
@@ -177,6 +189,13 @@ class EngineProcessor extends AudioWorkletProcessor {
     }
   }
 
+  /** A cut (seek, load, stop) drops the deck that was fading out without a mixer event: say so. */
+  private dropFading(): void {
+    const gone = this.fading;
+    this.fading = null;
+    if (gone) this.post({ type: 'released', ...gone });
+  }
+
   /** Bring the mixer to what the main thread asked for, as far as the rings allow. */
   private reconcile(): void {
     const wasm = this.wasm;
@@ -186,6 +205,7 @@ class EngineProcessor extends AudioWorkletProcessor {
         wasm.mixer_stop();
         this.current = null;
         this.queued = null;
+        this.dropFading();
       }
       return;
     }
@@ -195,6 +215,7 @@ class EngineProcessor extends AudioWorkletProcessor {
         wasm.mixer_start(this.want.deck);
         this.current = { ...this.want };
         this.queued = null;
+        this.dropFading();
         this.framesSinceReport = this.reportEvery; // report the new position at once
       }
     }
@@ -204,10 +225,18 @@ class EngineProcessor extends AudioWorkletProcessor {
         wasm.mixer_unqueue();
         this.queued = null;
       }
-    } else if (this.current && (!sameRef(next, this.queued) || next.fadeFrames !== this.queued?.fadeFrames)) {
+    } else if (this.current && (!sameRef(next, this.queued)
+      || next.fadeFrames !== this.queued?.fadeFrames || next.beats !== this.queued.beats)) {
       const slot = this.decks[next.deck]!;
       if (slot.gen === next.gen && slot.live && next.deck !== this.current.deck) {
-        wasm.mixer_queue(next.deck, next.fadeFrames);
+        const plan = next.beats;
+        if (plan) {
+          wasm.mixer_queue_beats(
+            next.deck, next.fadeFrames, plan.startAt, plan.barFrames, plan.lastStartAt, plan.fadeFrames, plan.glideFrames, plan.rate,
+          );
+        } else {
+          wasm.mixer_queue(next.deck, next.fadeFrames);
+        }
         this.queued = { ...next };
       }
     }
@@ -228,6 +257,7 @@ class EngineProcessor extends AudioWorkletProcessor {
         if (this.current?.deck === d && this.current.gen === slot.gen) {
           wasm.mixer_start(d);
           this.queued = null;
+          this.dropFading();
           this.framesSinceReport = this.reportEvery;
         }
         this.reconcile();
@@ -259,14 +289,17 @@ class EngineProcessor extends AudioWorkletProcessor {
           break;
         case MIX_EV_BOUNDARY:
         case MIX_EV_CROSSFADE:
+        case MIX_EV_BEAT_FADE:
+          this.fading = type === MIX_EV_BOUNDARY ? null : this.current;
           this.current = { deck, gen };
           this.queued = null;
           this.want = { deck, gen };
           this.wantNext = null;
-          this.post({ type: 'transition', deck, gen, crossfade: type === MIX_EV_CROSSFADE });
+          this.post({ type: 'transition', deck, gen, kind: TRANSITION_KINDS[type] });
           this.framesSinceReport = this.reportEvery;
           break;
         case MIX_EV_RELEASED:
+          if (this.fading?.deck === deck) this.fading = null;
           this.post({ type: 'released', deck, gen });
           break;
         case MIX_EV_ENDED:
@@ -304,12 +337,16 @@ class EngineProcessor extends AudioWorkletProcessor {
     const w = this.width;
     for (let i = 0; i < frames; i++) {
       for (let c = 0; c < w; c++) tap[this.tapFill * w + c] = out[c]?.[i] ?? 0;
-      if (++this.tapFill === TAP_BLOCK_FRAMES) {
-        const block = tap.slice();
-        this.post({ type: 'tap', pcm: block, channels: w }, [block.buffer]);
-        this.tapFill = 0;
-      }
+      if (++this.tapFill === TAP_BLOCK_FRAMES) this.flushTap();
     }
+  }
+
+  /** Post what the tap holds: a full block, or the rest once playback stops. */
+  private flushTap(): void {
+    if (!this.tap || this.tapFill === 0) return;
+    const block = this.tap.slice(0, this.tapFill * this.width);
+    this.post({ type: 'tap', pcm: block, channels: this.width }, [block.buffer]);
+    this.tapFill = 0;
   }
 
   process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
@@ -325,6 +362,7 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.reconcile();
     if (!this.playing || !this.current) {
       for (const ch of out) ch.fill(0);
+      this.flushTap();
       if (this.current) this.reportPosition(0, false);
       return true;
     }

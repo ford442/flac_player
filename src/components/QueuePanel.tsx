@@ -1,6 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import type { PlaylistTrack } from '../types/library';
 import type { RepeatMode } from '../storage/queueStorage';
+import { formatTempoKey } from './library/trackFormat';
 
 interface QueuePanelProps {
   queue: PlaylistTrack[];
@@ -21,6 +22,8 @@ interface QueuePanelProps {
   shuffle: boolean;
   repeatMode: RepeatMode;
   onToggleRepeat: () => void;
+  /** Shown under the list (what to queue next). */
+  suggestions?: React.ReactNode;
 }
 
 export const QueuePanel: React.FC<QueuePanelProps> = ({
@@ -41,7 +44,8 @@ export const QueuePanel: React.FC<QueuePanelProps> = ({
   onReorderQueue,
   shuffle,
   repeatMode,
-  onToggleRepeat
+  onToggleRepeat,
+  suggestions
 }) => {
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
@@ -260,7 +264,7 @@ export const QueuePanel: React.FC<QueuePanelProps> = ({
                         {track.title || track.name}
                       </div>
                       <div className="text-xs text-gray-400 truncate">
-                        {track.author || 'Unknown'} • {formatDuration(track.duration)}
+                        {[track.author || 'Unknown', formatDuration(track.duration), formatTempoKey(track)].filter(Boolean).join(' • ')}
                       </div>
                     </div>
 
@@ -288,6 +292,8 @@ export const QueuePanel: React.FC<QueuePanelProps> = ({
           </ol>
         )}
       </div>
+
+      {suggestions}
 
       {/* Footer */}
       {queue.length > 0 && (

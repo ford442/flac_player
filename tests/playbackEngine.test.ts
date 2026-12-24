@@ -375,6 +375,37 @@ describe('PlaybackEngine', () => {
     expect(store.getState().settings.muted).toBe(false);
   });
 
+  it('beat sync hands the backend both grids, again after a tap, and only in that mode', async () => {
+    const grid = (period: number) => ({ period, firstBeat: 0, firstDownbeat: 0, lastBeat: 90, confidence: 0.9, drift: false });
+    let halved = false;
+    let known = true;
+    const readBeatGrid = vi.fn(async (t: PlaylistTrack) => (t.id === 'a' ? grid(0.5) : known ? grid(halved ? 1 : 0.51) : null));
+    const { engine, backend, flush } = makeEngine({ readBeatGrid });
+    engine.setQueue([track('a'), track('b')], { currentIndex: 0 });
+    await engine.load(track('a'), { index: 0 });
+    await flush();
+    expect(backend().setTransitionBeats).not.toHaveBeenCalled();
+    expect(readBeatGrid).not.toHaveBeenCalled();
+
+    engine.setAudioSettings({ gapless: { mode: 'beat-sync', crossfadeMs: 3000, beatSyncBars: 4 } });
+    await flush();
+    expect(backend().setTransitionBeats).toHaveBeenLastCalledWith(track('b').url, { current: grid(0.5), next: grid(0.51) });
+    // Somebody (the analysis) is asked for the successor's grid only when it has none.
+    const requested = vi.fn();
+    engine.setBeatGridRequester(requested);
+    await flush();
+    expect(requested).not.toHaveBeenCalled();
+    known = false;
+    engine.refreshBeats();
+    await flush();
+    expect(requested).toHaveBeenCalledWith(expect.objectContaining({ id: 'b' }));
+    known = true;
+    halved = true;
+    engine.refreshBeats();
+    await flush();
+    expect(backend().setTransitionBeats).toHaveBeenLastCalledWith(track('b').url, { current: grid(0.5), next: grid(1) });
+  });
+
   it('passes gapless mode to the backend without the deprecated crossfade toggle', async () => {
     const { engine, backend, flush } = setup();
     await flush();

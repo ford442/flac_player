@@ -6,7 +6,8 @@
 //
 //   deck A ─┐                         ┌─ gapless: A's last frame, then B's first
 //           ├─ stage 1 (source time) ─┤  crossfade: equal power over A's tail
-//   deck B ─┘   channel map → W       └─ history ─ stage 2 (varispeed) ─ out (W ch)
+//   deck B ─┘   channel map → W       │  beat sync: B at A's tempo, bar on bar
+//                                     └─ history ─ stage 2 (varispeed) ─ out (W ch)
 //
 // Stage 1 produces one frame of the mixed stream at a time, in source time: the
 // current deck, then the queued deck the frame after the current one ends (any
@@ -21,6 +22,17 @@
 // A deck that is current, primed and has nothing to give stalls the playhead:
 // the rest of that render is silence and the underrun counter goes up. Before a
 // deck is primed (load, seek) the silence is expected and not counted.
+//
+// Beat sync (engine_mix_queue_beats): the main thread works out, from both tracks' beat
+// grids (src/audio/engine/beatSync.ts), on which frame of the current deck the queued one
+// has to come in, and at which rate, for its bars to fall on the current deck's. Stage 1
+// then reads the incoming deck through the same windowed sinc at that rate (varispeed: its
+// pitch moves with it), under the same cos/sin gains over a whole number of bars; when the
+// other deck is gone the rate glides back to 1 and the read position lands on a whole
+// frame, so the copy is bit-exact again. The incoming position is a closed formula of the
+// stream index (engine_warp_position): no error builds up, and the playhead, which trails
+// stage 1, reads the same one. When the deck is not ready in time the entry slips by whole
+// bars; when no bar is left it is the equal-power crossfade.
 //
 // The audio thread is the only caller; nothing here allocates.
 
@@ -46,7 +58,17 @@ constexpr int ENGINE_MIX_MAX_EVENTS = 16;
 constexpr int ENGINE_MIX_MAX_HALF_TAPS = static_cast<int>(DSP_SINC_ZEROS * ENGINE_MIX_MAX_RATE / DSP_SINC_ROLLOFF) + 2;
 // Stage 2 pulls stage 1 one output frame at a time, so the history only spans the kernel.
 static_assert(2 * ENGINE_MIX_MAX_HALF_TAPS + 8 < ENGINE_MIX_HISTORY_FRAMES, "history must span the widest kernel");
-static_assert(ENGINE_MIX_MAX_RENDER * ENGINE_MIX_MAX_RATE + 2 * ENGINE_MIX_MAX_HALF_TAPS < ENGINE_MIX_WINDOW_FRAMES,
+
+/** Beat sync bends the incoming deck's rate by this much at most (a DJ deck's pitch fader). */
+constexpr double ENGINE_MIX_MAX_BEND = 0.08;
+/** Taps each side of a bent deck's read position. */
+constexpr int ENGINE_MIX_BEND_HALF_TAPS =
+    static_cast<int>(DSP_SINC_ZEROS * (1.0 + ENGINE_MIX_MAX_BEND) / DSP_SINC_ROLLOFF) + 2;
+/** Frames a deck window keeps behind the read position for them. */
+constexpr int ENGINE_MIX_WINDOW_HISTORY = ENGINE_MIX_BEND_HALF_TAPS + 1;
+static_assert((ENGINE_MIX_MAX_RENDER * ENGINE_MIX_MAX_RATE + 2 * ENGINE_MIX_MAX_HALF_TAPS) * (1.0 + ENGINE_MIX_MAX_BEND)
+                      + ENGINE_MIX_BEND_HALF_TAPS + ENGINE_MIX_WINDOW_HISTORY
+                  < ENGINE_MIX_WINDOW_FRAMES,
               "one render slice at the top rate must fit a full window");
 
 enum EngineMixEvent {
@@ -62,6 +84,8 @@ enum EngineMixEvent {
     ENGINE_EV_STARTED = 5,
     /** A primed deck ran dry; aux = silent frames in this render. */
     ENGINE_EV_UNDERRUN = 6,
+    /** As ENGINE_EV_CROSSFADE, on the beat: the other deck has not reached its end yet. */
+    ENGINE_EV_BEAT_FADE = 7,
 };
 
 struct EngineMixEventRecord {
@@ -69,6 +93,33 @@ struct EngineMixEventRecord {
     int32_t deck;
     int32_t offset; // output frame within the render call
     int32_t aux;
+};
+
+/** How a beat-synced deck's position follows the stream (engine_warp_position). */
+struct EngineMixWarp {
+    bool active = false;
+    /** Stream index at which the deck came in, and its position then (0 <= first < rate). */
+    int64_t at = 0;
+    double first = 0.0;
+    /** Deck frames per stream frame while the tempi are held together. */
+    double rate = 1.0;
+    int64_t hold = 0;
+    /** Stream frames over which the rate goes back to 1, and what it adds to them on the way. */
+    int64_t glide = 0;
+    double extra = 0.0;
+};
+
+/** When and how to bring the queued deck in on the beat. */
+struct EngineMixBeatPlan {
+    bool active = false;
+    /** Current deck's position (frames, fractional) at which the queued deck's first frame belongs. */
+    double startAt = 0.0;
+    /** The entry may slip by whole bars, up to here. */
+    double barFrames = 0.0;
+    double lastStartAt = 0.0;
+    int64_t fadeFrames = 0;
+    int64_t glideFrames = 0;
+    double rate = 1.0;
 };
 
 struct EngineMixDeck {
@@ -81,6 +132,9 @@ struct EngineMixDeck {
     bool primed = false;
     /** Deck-local frame (context rate) of the first frame read after reset. */
     double origin = 0.0;
+    /** Frames read since then. */
+    int64_t taken = 0;
+    EngineMixWarp warp;
     /** channels x W matrix, row per output channel; identity flagged. */
     bool identity = true;
     float matrix[ENGINE_MIX_MAX_CHANNELS][ENGINE_MIX_MAX_CHANNELS] = {};
@@ -103,7 +157,9 @@ struct EngineMixer {
     int cur = -1;      // deck stage 1 reads
     int next = -1;     // queued successor
     int nextFade = 0;  // fade length for the successor, frames (0 = gapless)
+    EngineMixBeatPlan beat; // or on the beat
     int fadeOut = -1;  // deck fading out (crossfade in progress)
+    bool fading = false; // cur is under a fade-in gain
     int64_t fadePos = 0;
     int64_t fadeLen = 0;
     bool eos = false;
@@ -257,6 +313,7 @@ inline void engine_mix_clear_stream(EngineMixer& m) {
     m.endedEmitted = false;
     m.started = false;
     m.fadeOut = -1;
+    m.fading = false;
     m.fadePos = 0;
     m.fadeLen = 0;
     std::memset(m.history, 0, sizeof(m.history));
@@ -270,6 +327,7 @@ inline void engine_mix_configure(EngineMixer& m, int width, int sampleRate, int 
     m.cur = -1;
     m.next = -1;
     m.nextFade = 0;
+    m.beat.active = false;
     m.playDeck = -1;
     m.playOrigin = 0.0;
     m.playOriginAt = 0;
@@ -283,6 +341,8 @@ inline void engine_mix_configure(EngineMixer& m, int width, int sampleRate, int 
         d.ended = false;
         d.primed = false;
         d.origin = 0.0;
+        d.taken = 0;
+        d.warp = EngineMixWarp{};
         engine_build_matrix(d.channels, m.width, d.matrix, d.identity);
     }
     engine_mix_clear_stream(m);
@@ -300,6 +360,8 @@ inline void engine_mix_deck_reset(EngineMixer& m, int deck, int channels, double
     d.ended = false;
     d.primed = false;
     d.origin = origin;
+    d.taken = 0;
+    d.warp = EngineMixWarp{};
     engine_build_matrix(d.channels, m.width, d.matrix, d.identity);
 }
 
@@ -307,12 +369,15 @@ inline void engine_mix_deck_reset(EngineMixer& m, int deck, int channels, double
 inline int engine_mix_window_space(EngineMixer& m, int deck) {
     if (!engine_mix_valid_deck(deck)) return 0;
     EngineMixDeck& d = m.decks[deck];
-    if (d.start > 0) {
-        std::memmove(d.buf, d.buf + static_cast<size_t>(d.start) * d.channels,
-                     static_cast<size_t>(d.count) * d.channels * sizeof(float));
-        d.start = 0;
+    // Frames already read stay as long as a bent read may need them for its kernel.
+    const int keep = d.warp.active ? std::min(d.start, ENGINE_MIX_WINDOW_HISTORY) : 0;
+    const int drop = d.start - keep;
+    if (drop > 0) {
+        std::memmove(d.buf, d.buf + static_cast<size_t>(drop) * d.channels,
+                     static_cast<size_t>(keep + d.count) * d.channels * sizeof(float));
+        d.start = keep;
     }
-    return ENGINE_MIX_WINDOW_FRAMES - d.count;
+    return ENGINE_MIX_WINDOW_FRAMES - d.start - d.count;
 }
 
 /** Where the processor writes after engine_mix_window_space(). */
@@ -377,6 +442,7 @@ inline void engine_mix_queue(EngineMixer& m, int deck, int fadeFrames) {
     if (!engine_mix_valid_deck(deck) || deck == m.cur) return;
     m.next = deck;
     m.nextFade = std::max(0, fadeFrames);
+    m.beat.active = false;
     if (m.eos && !m.endedEmitted) {
         // Stage 1 read past the end ahead of the playhead (varispeed look-ahead):
         // take the successor from the end instead of the silence after it.
@@ -385,8 +451,24 @@ inline void engine_mix_queue(EngineMixer& m, int deck, int fadeFrames) {
     }
 }
 
+/**
+ * `deck` follows the current one on the beat: its first frame belongs at the current
+ * deck's position `startAt` (or a whole number of `barFrames` later, up to `lastStartAt`)
+ * and it runs at `rate` for `fadeFrames`, then back to 1 within `glideFrames`. Falls back
+ * to `fallbackFade`, as engine_mix_queue, when the numbers make no sense or no entry is left.
+ */
+inline void engine_mix_queue_beats(EngineMixer& m, int deck, int fallbackFade, double startAt, double barFrames,
+                                   double lastStartAt, int fadeFrames, int glideFrames, double rate) {
+    engine_mix_queue(m, deck, fallbackFade);
+    if (m.next != deck || !std::isfinite(startAt) || !std::isfinite(barFrames) || !std::isfinite(lastStartAt)) return;
+    // The bend has some slack for rounding on the way here.
+    if (!(std::abs(rate - 1.0) <= ENGINE_MIX_MAX_BEND + 1e-9) || !(barFrames >= 1.0) || fadeFrames < 1) return;
+    m.beat = EngineMixBeatPlan{true, startAt, barFrames, lastStartAt, fadeFrames, std::max(1, glideFrames), rate};
+}
+
 inline void engine_mix_unqueue(EngineMixer& m) {
     m.next = -1;
+    m.beat.active = false;
 }
 
 inline void engine_mix_set_rate(EngineMixer& m, double rate) {
@@ -394,36 +476,127 @@ inline void engine_mix_set_rate(EngineMixer& m, double rate) {
     m.rate = std::max(ENGINE_MIX_MIN_RATE, std::min(ENGINE_MIX_MAX_RATE, rate));
 }
 
+// --- a deck bent to another tempo --------------------------------------------
+
+/** Deck frames read `x` stream frames after the deck came in. */
+inline double engine_warp_position(const EngineMixWarp& w, double x) {
+    if (!w.active) return x;
+    if (x <= static_cast<double>(w.hold)) return w.first + w.rate * x;
+    const double held = w.first + w.rate * static_cast<double>(w.hold);
+    const double y = x - static_cast<double>(w.hold);
+    if (y >= static_cast<double>(w.glide)) return std::round(held + static_cast<double>(w.glide) + w.extra) + (y - static_cast<double>(w.glide));
+    // The bend fades out along 1 - 3u^2 + 2u^3; this is its integral, 1/2 over the glide.
+    const double u = y / static_cast<double>(w.glide);
+    return held + y + w.extra * (2.0 * u - 2.0 * u * u * u + u * u * u * u);
+}
+
+/** The deck is still read between frames (not yet back at 1 on a whole frame). */
+inline bool engine_warp_bends(const EngineMixer& m, const EngineMixDeck& d) {
+    return d.warp.active && m.produced - d.warp.at < d.warp.hold + d.warp.glide;
+}
+
+inline void engine_warp_begin(EngineMixDeck& d, int64_t at, double first, const EngineMixBeatPlan& plan, int64_t hold) {
+    EngineMixWarp& w = d.warp;
+    w.active = true;
+    w.at = at;
+    w.first = first;
+    w.rate = plan.rate;
+    w.hold = hold;
+    w.glide = plan.glideFrames;
+    // What the glide adds on top of 1x, give or take half a frame so that it ends on a whole one.
+    const double held = first + plan.rate * static_cast<double>(hold);
+    const double bend = 0.5 * (plan.rate - 1.0) * static_cast<double>(w.glide);
+    w.extra = std::round(held + static_cast<double>(w.glide) + bend) - held - static_cast<double>(w.glide);
+}
+
 // --- stage 1: the mixed stream in source time -------------------------------
 
-inline bool engine_mix_deck_has(const EngineMixDeck& d) { return d.count > 0; }
 inline bool engine_mix_deck_drained(const EngineMixDeck& d) {
     return d.ended && d.count == 0 && d.ringFrames == 0;
 }
 inline int64_t engine_mix_deck_remaining(const EngineMixDeck& d) { return d.count + d.ringFrames; }
 
-inline const float* engine_mix_deck_take(EngineMixDeck& d) {
-    const float* f = d.buf + static_cast<size_t>(d.start) * d.channels;
-    ++d.start;
-    --d.count;
-    if (d.count == 0) d.start = 0;
-    return f;
+/** Whether the deck can give a frame now; a bent one needs its kernel's right side too. */
+inline bool engine_mix_deck_has(const EngineMixer& m, const EngineMixDeck& d) {
+    if (!engine_warp_bends(m, d)) return d.count > 0;
+    return d.count > ENGINE_MIX_BEND_HALF_TAPS || (d.count > 0 && d.ended && d.ringFrames == 0);
 }
 
-/** Switch stage 1 to the queued deck at the current stream index. */
-inline void engine_mix_enter_next(EngineMixer& m, bool crossfade, int64_t fadeLen) {
+inline void engine_mix_deck_advance(const EngineMixer&, EngineMixDeck& d, int64_t frames) {
+    const int n = static_cast<int>(std::min<int64_t>(frames, d.count));
+    d.start += n;
+    d.count -= n;
+    d.taken += n;
+    if (d.count == 0 && !d.warp.active) d.start = 0;
+}
+
+/** Read the deck's frame for stream index m.produced, mapped to the output width. */
+inline void engine_mix_deck_read(EngineMixer& m, EngineMixDeck& d, float* out, float gain) {
+    if (!engine_warp_bends(m, d)) {
+        engine_map_frame(d, d.buf + static_cast<size_t>(d.start) * d.channels, out, m.width, gain);
+        engine_mix_deck_advance(m, d, 1);
+        return;
+    }
+    // `taken` frames are behind the read position; the kernel reaches to both sides of it.
+    const double x = static_cast<double>(m.produced - d.warp.at);
+    const double at = engine_warp_position(d.warp, x);
+    const double frac = std::max(0.0, std::min(1.0, at - static_cast<double>(d.taken)));
+    const double fc = dsp_sinc_cutoff(std::max(1.0, d.warp.rate));
+    const int half = std::min(ENGINE_MIX_BEND_HALF_TAPS, dsp_sinc_half_taps(fc));
+    dsp_sinc_weights(frac, fc, half, m.weights);
+    float acc[ENGINE_MIX_MAX_CHANNELS] = {};
+    for (int j = 0; j < 2 * half; ++j) {
+        const int i = d.start - half + 1 + j;
+        if (i < 0 || i >= d.start + d.count) continue; // before the first frame, after the last
+        const float* f = d.buf + static_cast<size_t>(i) * d.channels;
+        const float wj = m.weights[j];
+        for (int c = 0; c < d.channels; ++c) acc[c] += wj * f[c];
+    }
+    engine_map_frame(d, acc, out, m.width, gain);
+    engine_mix_deck_advance(m, d, static_cast<int64_t>(std::floor(engine_warp_position(d.warp, x + 1.0))) - d.taken);
+}
+
+/** Switch stage 1 to the queued deck at the current stream index: `event` 0 = gapless. */
+inline void engine_mix_enter_next(EngineMixer& m, int event, int64_t fadeLen) {
     const int from = m.cur;
     m.cur = m.next;
     m.next = -1;
-    if (crossfade) {
+    m.beat.active = false;
+    if (event != 0) {
         m.fadeOut = from;
+        m.fading = true;
         m.fadePos = 0;
         m.fadeLen = fadeLen;
-        engine_mix_push_pending(m, ENGINE_EV_CROSSFADE, m.cur, static_cast<int>(fadeLen), m.produced);
+        engine_mix_push_pending(m, event, m.cur, static_cast<int>(fadeLen), m.produced);
     } else {
         engine_mix_push_pending(m, ENGINE_EV_BOUNDARY, m.cur, 0, m.produced);
         engine_mix_push_pending(m, ENGINE_EV_RELEASED, from, 0, m.produced);
     }
+}
+
+/** Beat sync: bring the queued deck in when the current one is on the planned frame. */
+inline void engine_mix_try_beats(EngineMixer& m) {
+    EngineMixBeatPlan& plan = m.beat;
+    EngineMixDeck& a = m.decks[m.cur];
+    EngineMixDeck& b = m.decks[m.next];
+    const double here = a.origin + (a.warp.active ? engine_warp_position(a.warp, static_cast<double>(m.produced - a.warp.at))
+                                                  : static_cast<double>(a.taken));
+    if (here < plan.startAt) return;
+    const double late = here - plan.startAt;
+    // The first frame at or after the entry, with the incoming deck as far in as that is late.
+    const bool ready = late < 1.0 && b.primed && b.taken == 0 && b.count > ENGINE_MIX_BEND_HALF_TAPS;
+    if (!ready) {
+        plan.startAt += plan.barFrames * std::max(1.0, std::ceil(late / plan.barFrames));
+        if (plan.startAt > plan.lastStartAt) plan.active = false; // the equal-power fade is left
+        return;
+    }
+    int64_t hold = plan.fadeFrames;
+    if (a.ended) hold = std::max<int64_t>(1, std::min(hold, engine_mix_deck_remaining(a)));
+    const EngineMixBeatPlan used = plan;
+    engine_warp_begin(b, m.produced, late * used.rate, used, hold);
+    // `first` may be past the first frame when the rate is above 1.
+    engine_mix_deck_advance(m, b, static_cast<int64_t>(std::floor(b.warp.first)));
+    engine_mix_enter_next(m, ENGINE_EV_BEAT_FADE, hold);
 }
 
 /**
@@ -439,50 +612,56 @@ inline bool engine_mix_produce(EngineMixer& m) {
         return true;
     }
 
+    if (!m.fading && m.next >= 0 && m.beat.active) engine_mix_try_beats(m);
+
     // Crossfade starts once the current deck's tail fits the fade.
-    if (m.fadeOut < 0 && m.next >= 0 && m.nextFade > 0) {
+    if (!m.fading && m.next >= 0 && m.nextFade > 0 && !m.beat.active) {
         EngineMixDeck& a = m.decks[m.cur];
         EngineMixDeck& b = m.decks[m.next];
-        if (a.ended && b.primed && engine_mix_deck_has(b) && engine_mix_deck_remaining(a) <= m.nextFade) {
+        if (a.ended && b.primed && engine_mix_deck_has(m, b) && engine_mix_deck_remaining(a) <= m.nextFade) {
             const int64_t len = engine_mix_deck_remaining(a);
-            engine_mix_enter_next(m, len > 0, len);
+            engine_mix_enter_next(m, len > 0 ? ENGINE_EV_CROSSFADE : 0, len);
         }
     }
 
-    if (m.fadeOut >= 0) {
-        EngineMixDeck& a = m.decks[m.fadeOut];
+    if (m.fading) {
+        EngineMixDeck* a = m.fadeOut >= 0 ? &m.decks[m.fadeOut] : nullptr;
         EngineMixDeck& b = m.decks[m.cur];
-        const bool aHas = engine_mix_deck_has(a);
-        const bool bHas = engine_mix_deck_has(b);
-        if ((!aHas && !engine_mix_deck_drained(a)) || (!bHas && !engine_mix_deck_drained(b))) return false;
+        const bool aHas = a != nullptr && engine_mix_deck_has(m, *a);
+        const bool bHas = engine_mix_deck_has(m, b);
+        if ((a != nullptr && !aHas && !engine_mix_deck_drained(*a)) || (!bHas && !engine_mix_deck_drained(b))) return false;
         const double x = static_cast<double>(m.fadePos) / static_cast<double>(std::max<int64_t>(1, m.fadeLen));
         const float ga = static_cast<float>(std::cos(0.5 * M_PI * x));
         const float gb = static_cast<float>(std::sin(0.5 * M_PI * x));
         float fa[ENGINE_MIX_MAX_CHANNELS] = {};
         float fb[ENGINE_MIX_MAX_CHANNELS] = {};
-        if (aHas) engine_map_frame(a, engine_mix_deck_take(a), fa, w, ga);
-        if (bHas) engine_map_frame(b, engine_mix_deck_take(b), fb, w, gb);
+        if (aHas) engine_mix_deck_read(m, *a, fa, ga);
+        if (bHas) engine_mix_deck_read(m, b, fb, gb);
         for (int c = 0; c < w; ++c) dst[c] = fa[c] + fb[c];
         ++m.produced;
-        if (++m.fadePos >= m.fadeLen || engine_mix_deck_drained(a)) {
+        const bool done = ++m.fadePos >= m.fadeLen;
+        if (a != nullptr && (done || engine_mix_deck_drained(*a))) {
             engine_mix_push_pending(m, ENGINE_EV_RELEASED, m.fadeOut, 0, m.produced);
             m.fadeOut = -1;
         }
+        // The outgoing deck may end before the fade does (its length was not known): the
+        // incoming one still comes up along its curve.
+        if (done) m.fading = false;
         return true;
     }
 
     EngineMixDeck* d = &m.decks[m.cur];
-    if (!engine_mix_deck_has(*d)) {
+    if (!engine_mix_deck_has(m, *d)) {
         if (!engine_mix_deck_drained(*d)) return false;
         if (m.next >= 0) {
             EngineMixDeck& b = m.decks[m.next];
-            if (!engine_mix_deck_has(b)) {
+            if (!engine_mix_deck_has(m, b)) {
                 if (!engine_mix_deck_drained(b)) return false;
                 // An empty successor: skip straight past it.
             }
-            engine_mix_enter_next(m, false, 0);
+            engine_mix_enter_next(m, 0, 0);
             d = &m.decks[m.cur];
-            if (!engine_mix_deck_has(*d)) {
+            if (!engine_mix_deck_has(m, *d)) {
                 if (!engine_mix_deck_drained(*d)) return false;
                 m.eos = true;
                 m.eosAt = m.produced;
@@ -498,7 +677,7 @@ inline bool engine_mix_produce(EngineMixer& m) {
             return true;
         }
     }
-    engine_map_frame(*d, engine_mix_deck_take(*d), dst, w, 1.0f);
+    engine_mix_deck_read(m, *d, dst, 1.0f);
     ++m.produced;
     return true;
 }
@@ -513,7 +692,7 @@ inline void engine_mix_fire_pending(EngineMixer& m, int offset) {
             m.pending[keep++] = p;
             continue;
         }
-        if (p.type == ENGINE_EV_BOUNDARY || p.type == ENGINE_EV_CROSSFADE) {
+        if (p.type == ENGINE_EV_BOUNDARY || p.type == ENGINE_EV_CROSSFADE || p.type == ENGINE_EV_BEAT_FADE) {
             m.playDeck = p.deck;
             m.playOriginAt = p.at;
             m.playOrigin = m.decks[p.deck].origin;
@@ -616,5 +795,7 @@ inline void engine_mix_clear_events(EngineMixer& m) { m.eventCount = 0; }
 
 /** Deck-local position of the playhead, frames at the context rate. */
 inline double engine_mix_position(const EngineMixer& m) {
-    return m.playOrigin + static_cast<double>(m.playInt - m.playOriginAt) + m.playFrac;
+    const double x = static_cast<double>(m.playInt - m.playOriginAt) + m.playFrac;
+    if (!engine_mix_valid_deck(m.playDeck)) return m.playOrigin + x;
+    return m.playOrigin + engine_warp_position(m.decks[m.playDeck].warp, x);
 }

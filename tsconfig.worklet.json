@@ -11,6 +11,8 @@
   },
   "include": [
     "src/audio/worklets/**/*",
+    "src/analysis/musical.ts",
+    "src/audio/engine/beatSync.ts",
     "src/audio/engine/engineProtocol.ts",
     "src/audio/engine/engineRing.ts",
     "src/audio/engine/engineWasm.ts",

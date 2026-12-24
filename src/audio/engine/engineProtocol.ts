@@ -13,6 +13,7 @@
 // (The frames between worker and processor without isolation: engineRing.ts.)
 
 import type { FlacStreamHeader } from '../flacSeek';
+import type { BeatSyncPlan } from './beatSync';
 import type { PortRingMessage, RingConsumedMessage } from './engineRing';
 
 export const ENGINE_PROCESSOR_NAME = 'engine-processor';
@@ -106,8 +107,12 @@ export type MainToProcessor =
   | { type: 'worker-port'; port: MessagePort }
   /** Make `deck` (at `gen`) the playing deck: a cut, from its ring's first frame. */
   | { type: 'start'; deck: number; gen: number }
-  /** `deck` follows the playing deck: gapless (fadeFrames 0) or crossfaded. */
-  | { type: 'queue'; deck: number; gen: number; fadeFrames: number }
+  /**
+   * `deck` follows the playing deck: gapless (fadeFrames 0), crossfaded over the playing
+   * deck's last `fadeFrames`, or by `beats` (then `fadeFrames` is what is left when the
+   * planned entry passes).
+   */
+  | { type: 'queue'; deck: number; gen: number; fadeFrames: number; beats: BeatSyncPlan | null }
   | { type: 'unqueue' }
   /** Nothing plays; both decks are forgotten. */
   | { type: 'stop' }
@@ -132,8 +137,13 @@ export type ProcessorToMain =
       started: boolean;
     }
   | { type: 'started'; deck: number; gen: number }
-  /** The playhead entered the queued deck (gapless boundary, or the start of a crossfade). */
-  | { type: 'transition'; deck: number; gen: number; crossfade: boolean }
+  /**
+   * The playhead entered the queued deck. After a `gapless` boundary or a `crossfade` the
+   * previous deck's frames are all in its ring; a `beat-sync` starts before that deck's
+   * end, so its job has to go on until 'released'.
+   */
+  | { type: 'transition'; deck: number; gen: number; kind: 'gapless' | 'crossfade' | 'beat-sync' }
+  /** `deck` is not read any more (its fade ended, or a seek cut it off). */
   | { type: 'released'; deck: number; gen: number }
   /** The deck played out the epoch it was on (a seek after this starts a new one). */
   | { type: 'ended'; deck: number; gen: number; epoch: number }

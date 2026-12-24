@@ -40,20 +40,54 @@ are dropped). Without AudioWorklet or module workers the engine reports `playabl
 every load rejects before any fetch or context (`ENGINE_UNSUPPORTED`); there is no main-thread
 fallback and no ScriptProcessor anywhere.
 
-## Gapless / crossfade
+## Gapless / crossfade / beat sync
 
-Queue transition mode is configured in **Settings → Queue transitions** (`flac_player_gapless_mode`, `flac_player_crossfade_ms`).
+Queue transition mode is configured in **Settings → Queue transitions** (`flac_player_gapless_mode`, `flac_player_crossfade_ms`, `flac_player_beat_sync_bars`). `GaplessMode` is `off` / `gapless` / `crossfade` (the equal-power one) / `beat-sync`.
 
 | Mode | Engine | Native streaming |
 |------|--------|------------------|
 | **Gapless** | ✓ Sample-exact in the mixer: the successor's first frame follows the current track's last, **across rate and channel changes** (the worker converts every file to the context rate, the mixer maps channels) | ✓ Second `<audio>` element started ≤ 50 ms before the measured end (the element API has no sample-accurate start) |
 | **Crossfade** | ✓ Equal-power (cos/sin) over the current track's tail, in the same render | ✓ Second element + equal-power gain ramps |
+| **Beat sync** | ✓ The successor enters on a downbeat at the current track's tempo, equal-power over 2 / 4 / 8 / 16 bars; crossfade when the beats cannot be matched | Crossfade |
 | **Off** | — | — |
 
 - **Pre-buffering:** `PlaybackEngine` hands the successor to `preload()` once a track is loaded and whenever the queue changes. The engine opens it at once in the other deck (the worker decodes until that deck's ring is full, then waits); native streaming arms the second element `PRELOAD_AHEAD_S` before the end. The queue panel shows **pre-buffering next** meanwhile.
 - **Internal transitions:** when the successor is audible (the boundary, or the start of a crossfade), `onEnded` receives `{ alreadyPlayingNext: true }` and the queue advances without reloading audio; the next `load()` with that key promotes the preload.
 - **Sample-accurate duration:** FLAC `STREAMINFO` / WAV `fmt`+`data` come from the shared media probe's single ranged head read (see [One probe per file](#one-probe-per-file)); `src/utils/audioHeader.ts` only parses the bytes.
-- **ReplayGain / loudness matching:** Settings → **Loudness (ReplayGain)** (`flac_player_replaygain_mode` = `off` / `track` / `album` / `auto`, `flac_player_replaygain_limiter`, `flac_player_replaygain_preamp`, `flac_player_replaygain_untagged_preamp`). `src/utils/replayGain.ts` `resolveReplayGain()` picks the gain: **track** = the track gain (album gain if the track has none); **album** = the track's *own* album gain, then its track gain; **auto** = album gain while a queue neighbour shares the track's album (same album gain and album peak tags), track gain otherwise. The tag gain is clamped to ±12 dB, the **pre-amp** (±12 dB) is added for tagged tracks, and untagged tracks get the **untagged** pre-amp instead. The peak always comes from the same tag as the gain, and **peak protection** (gain × peak ≤ 0 dBFS) applies whether or not the limiter is on. The result is one linear gain, the first stage of `dsp_chain.h` — see [Speaker-path DSP](#speaker-path-dsp-eq--replaygain). The gain comes from the catalog row when it has one; otherwise the tags are read out of the shared probe's head bytes (no extra request) and **only when ReplayGain is on**. A load never waits for them: the track starts at unity gain and the gain is applied when the tags arrive (`PlaybackEngine.enrichReplayGainLater`). The gain is the output's, not the deck's, so during a crossfade both tracks pass the same gain and adjacent tracks with very different tags may briefly mismatch ([#184](https://github.com/ford442/flac_player/issues/184)).
+- **ReplayGain / loudness matching:** Settings → **Loudness (ReplayGain)** (`flac_player_replaygain_mode` = `off` / `track` / `album` / `auto`, `flac_player_replaygain_limiter`, `flac_player_replaygain_preamp`, `flac_player_replaygain_untagged_preamp`). `src/utils/replayGain.ts` `resolveReplayGain()` picks the gain: **track** = the track gain (album gain if the track has none); **album** = the track's *own* album gain, then its track gain; **auto** = album gain while a queue neighbour shares the track's album (same album gain and album peak tags), track gain otherwise. The tag gain is clamped to ±12 dB, the **pre-amp** (±12 dB) is added for tagged tracks, and untagged tracks get the **untagged** pre-amp instead. The peak always comes from the same tag as the gain, and **peak protection** (gain × peak ≤ 0 dBFS) applies whether or not the limiter is on. The result is one linear gain, the first stage of `dsp_chain.h` — see [Speaker-path DSP](#speaker-path-dsp-eq--replaygain). The gain comes from the catalog row when it has one; otherwise the tags are read out of the shared probe's head bytes (no extra request) and **only when ReplayGain is on**. A load never waits for them: the track starts at unity gain and the gain is applied when the tags arrive (`PlaybackEngine.enrichReplayGainLater`). The gain is the output's, not the deck's, so during a crossfade (for longer in a beat-synced one) both tracks pass the same gain and adjacent tracks with very different tags may briefly mismatch ([#184](https://github.com/ford442/flac_player/issues/184)).
+
+### Beat sync
+
+`planBeatSync` (`src/audio/engine/beatSync.ts`) turns two beat grids into one plan; the mixer
+(`engine_mix_queue_beats`) carries it out on the audio thread.
+
+```
+beat grids (catalog, analysis/ + tapped tempo) ─► PlaybackEngine ─► setTransitionBeats(key, { current, next })
+  ─► PreloadScheduler ─► planBeatSync ─► queue { beats } ─► mixer
+                       startAt            + fade (N bars)          + glide
+ outgoing  ────────────┬───────────────────▼
+ incoming              └─ rate × (bars on bars) ─► ─ back to 1× ─► bit-exact copy again
+```
+
+- **Tempo:** the *incoming* deck alone is read through its own windowed sinc at
+  `rate = successor's period / ours`, so its pitch moves with it, as on a turntable (8 % is 1.3 semitones).
+  Half and double time lock as well; the smallest bend wins. After the fade it glides back to its own tempo
+  (1.5 s per percent, at least 2 s) and lands on a whole frame, so 1× is bit-exact again.
+- **Phase:** the successor's first downbeat falls on one of ours, as late as the last beat allows. If it is
+  not decoded in time the start slips by whole bars; when none is left, the usual crossfade over the tail.
+- **Falls back to the equal-power crossfade** when a grid is missing, below confidence 0.4 or drifting, the
+  tempi are more than 8 % apart, the outro without a beat is longer than 16 s, either track is short for the
+  chosen length, or the output is native streaming.
+- **Where the grids come from:** when the successor has none, the engine asks the track analysis for it
+  (`setBeatGridRequester` → `TrackAnalysisScheduler.request`), which measures that track before anything else,
+  downloading it if it has to (once per track, only in this mode). The playing track is never analysed while it
+  plays, so the first transition out of a track that was never measured is a crossfade. With `?analysis=off` or
+  the analysis paused only grids already in the catalog are used, and tracks from outside the library or a
+  folder have none.
+- The outgoing track's worker job runs until its deck is released, because a long fade reads more than its
+  ring holds.
+- Accuracy of the grids, the weak spot (downbeats) and the tap-tempo correction:
+  [`TEMPO_AND_KEY.md`](./TEMPO_AND_KEY.md).
 
 ## Engine (`engine`) — default
 
@@ -161,6 +195,8 @@ so positions and splices are asserted exactly on the processor's output tap (bef
 | Gapless A → B, same format (both transports) | B's frame 0 directly after A's last frame; no discontinuity |
 | Gapless 44.1 kHz → 48 kHz in a 48 kHz context | A's converted 1 s is exactly 48000 frames, then B bit-exact from frame 0 |
 | Crossfade FLAC → FLAC, 500 ms | 22050 ± 2 overlapped frames, then B alone |
+| Beat sync 122 → 120 BPM over 2 bars (both transports) | starts within ± 2 frames of the plan; after the glide bit-exact at the expected frame ± 3; clock follows |
+| Beat fade longer than the 16 s ring, at 4× | 0 underruns; a seek inside a fade frees the deck for the next preload |
 | Main thread blocked for 2 s while playing (both transports) | 0 underruns |
 | 96 kHz in a 96 kHz context | bit-exact; seek to 1.5 s lands on frame 144000 |
 | 96 kHz in a 48 kHz context | exactly 96000 output frames for 2 s, then the end |
@@ -170,7 +206,8 @@ so positions and splices are asserted exactly on the processor's output tap (bef
 | Varispeed 2× (no pitch hold), then 1× | clock speed 1.9–2.1×; bit-exact again at 1× |
 
 Native (`tests/native/engine_mixer_test.cpp`): gapless across a channel change, crossfade
-equal-power over the tail and waiting for the writer, 1× bit-exact and back, varispeed residuals,
+equal-power over the tail and waiting for the writer, beat sync (beats ≤ 0.01 frames apart, a bent tone's
+residual −105 dB, slipping by bars, falling back, varispeed), 1× bit-exact and back, varispeed residuals,
 underrun accounting, channel matrices, converter frame counts and pre-roll.
 
 ### Decision record: the mixer beside the speaker chain, one module
@@ -405,6 +442,7 @@ Logs appear as `[FLAC:label]` from `src/utils/debug.ts` (used by `api/http.ts` a
 - [API.md](./API.md#projectm-visualizer-integration) — projectM embed contract
 - `src/types/audio.ts` — `AudioBackend` interface
 - `src/types/gapless.ts` — gapless mode types
+- [`TEMPO_AND_KEY.md`](./TEMPO_AND_KEY.md) — beat grids, keys, accuracy, library decision
 
 ## Media Session (OS media controls)
 

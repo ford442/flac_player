@@ -7,6 +7,9 @@
 //   - crossfade: equal-power gains over exactly the current deck's tail
 //   - 1x is a bit-exact copy; back at 1x after varispeed it is exact again
 //   - varispeed through the windowed sinc: a sine stays a clean sine
+//   - beat sync: bars on bars for the whole fade at another tempo, equal power, then the
+//     incoming deck back at 1x bit-exact with the playhead on the right frame; a late or
+//     impossible entry slips by a bar or falls back to the tail crossfade
 //   - underruns: counted only for a primed deck, no frame lost across one
 //   - the fixed-ratio converter: exact output counts and a seek pre-roll that
 //     reproduces the continuous stream bit for bit
@@ -446,6 +449,262 @@ void converter_quality_and_preroll() {
     CHECK(std::memcmp(resumed.data(), full.data() + 12000 * 2, resumed.size() * sizeof(float)) == 0);
 }
 
+// --- beat sync ---------------------------------------------------------------------
+
+constexpr int BEAT_RATE = 48000;
+
+/** A smooth 1 ms pulse on every beat; on `side` of a stereo track, so the decks can be told apart. */
+Source beats(double bpm, double first, double seconds, int side) {
+    Source s;
+    s.channels = 2;
+    s.data.assign(static_cast<size_t>(seconds * BEAT_RATE) * 2, 0.0f);
+    const double beat = 60.0 / bpm * BEAT_RATE;
+    for (double at = first * BEAT_RATE; at < seconds * BEAT_RATE - 200; at += beat) {
+        for (int i = std::max(0, static_cast<int>(at) - 48); i < static_cast<int>(at) + 50; ++i) {
+            const double u = (i - at) / 48.0;
+            if (std::fabs(u) < 1.0) s.data[static_cast<size_t>(i) * 2 + side] += static_cast<float>(0.5 + 0.5 * std::cos(M_PI * u));
+        }
+    }
+    return s;
+}
+
+/** Centres of the pulses on one side of the output, in frames. */
+std::vector<double> pulse_times(const Rendered& r, int side, double from, double to) {
+    std::vector<double> out;
+    for (int i = static_cast<int>(from); i < static_cast<int>(to); ++i) {
+        double sum = 0.0, moment = 0.0;
+        if (r.pcm[static_cast<size_t>(i) * 2 + side] < 0.005f) continue;
+        for (; i < static_cast<int>(to) && r.pcm[static_cast<size_t>(i) * 2 + side] >= 0.005f; ++i) {
+            sum += r.pcm[static_cast<size_t>(i) * 2 + side];
+            moment += static_cast<double>(r.pcm[static_cast<size_t>(i) * 2 + side]) * i;
+        }
+        if (sum > 1.0) out.push_back(moment / sum); // not a kernel's ripple
+    }
+    return out;
+}
+
+struct BeatCase {
+    double bpmA, firstA, bpmB, firstB;
+    double rate;    // B frames per output frame
+    double startAt; // frames of A
+    double bar;     // frames of A
+};
+
+/** B's beats onto A's from bar 4 of A on. */
+BeatCase beat_case(double bpmA, double firstA, double bpmB, double firstB) {
+    BeatCase c{bpmA, firstA, bpmB, firstB, bpmA / bpmB, 0.0, 240.0 / bpmA * BEAT_RATE};
+    c.startAt = firstA * BEAT_RATE + 5 * c.bar - firstB * BEAT_RATE / c.rate;
+    return c;
+}
+
+void beat_sync_locks_the_bars() {
+    for (const BeatCase& c : {beat_case(120.0, 0.0, 124.0, 0.25), beat_case(128.0, 0.137, 120.0, 0.9), beat_case(100.0, 0.31, 100.0, 0.02)}) {
+        engine_mix_configure(g_mix, 2, BEAT_RATE, 1024);
+        Source a = beats(c.bpmA, c.firstA, 30.0, 0);
+        Source b = beats(c.bpmB, c.firstB, 40.0, 1);
+        engine_mix_deck_reset(g_mix, 0, 2, 0.0);
+        engine_mix_deck_reset(g_mix, 1, 2, 0.0);
+        engine_mix_start(g_mix, 0);
+        const int fade = static_cast<int>(std::lround(4 * c.bar)), glide = BEAT_RATE * 4;
+        engine_mix_queue_beats(g_mix, 1, 0, c.startAt, c.bar, c.startAt + 8 * c.bar, fade, glide, c.rate);
+        Rendered r;
+        render(g_mix, &a, &b, BEAT_RATE * 30, r);
+        const auto* entry = find_event(r, ENGINE_EV_BEAT_FADE);
+        CHECK(entry != nullptr);
+        if (!entry) return;
+        CHECK_EQ(entry->offset, static_cast<int>(std::ceil(c.startAt)));
+        CHECK_EQ(entry->aux, fade);
+        CHECK_EQ(entry->deck, 1);
+        // While both play, every beat of B is on a beat of A.
+        const double from = entry->offset + fade * 0.1, to = entry->offset + fade * 0.9;
+        const std::vector<double> ta = pulse_times(r, 0, from, to), tb = pulse_times(r, 1, from, to);
+        CHECK(ta.size() >= 11 && tb.size() >= 11);
+        double worst = 0.0;
+        for (double t : tb) {
+            double nearest = 1e9;
+            for (double u : ta) nearest = std::min(nearest, std::fabs(u - t));
+            if (t > from + 1000 && t < to - 1000) worst = std::max(worst, nearest);
+        }
+        std::printf("  beat sync %.0f <- %.0f BPM: beats at most %.2f frames apart over %d frames\n", c.bpmA, c.bpmB, worst, fade);
+        CHECK(worst < 0.5);
+        const auto* released = find_event(r, ENGINE_EV_RELEASED);
+        CHECK(released != nullptr && released->deck == 0 && released->offset == entry->offset + fade);
+        // After the glide B is a plain copy, and the playhead knows where in B it is.
+        const int64_t end = entry->offset + fade + glide;
+        const int64_t rendered = static_cast<int64_t>(r.pcm.size() / 2);
+        const double position = engine_mix_position(g_mix);
+        CHECK(position == std::floor(position));
+        const int64_t shift = static_cast<int64_t>(position) - rendered;
+        bool exact = true;
+        for (int64_t i = end; i < rendered && exact; ++i)
+            exact = r.pcm[static_cast<size_t>(i) * 2 + 1] == b.data[static_cast<size_t>(i + shift) * 2 + 1];
+        CHECK(exact);
+        CHECK(rendered - end > BEAT_RATE * 2);
+        // What it read so far: `rate` over the fade, half the bend over the glide.
+        const double expected = c.rate * fade + glide * (1.0 + 0.5 * (c.rate - 1.0)) + static_cast<double>(rendered - end);
+        CHECK(std::fabs(position - expected) < 2.0);
+        CHECK_EQ(g_mix.underruns, 0u);
+    }
+}
+
+void beat_sync_is_equal_power_and_clean() {
+    engine_mix_configure(g_mix, 2, BEAT_RATE, 1024);
+    Source a, b;
+    const int frames = BEAT_RATE * 12;
+    a.data.assign(static_cast<size_t>(frames) * 2, 0.0f);
+    b.data.assign(static_cast<size_t>(frames) * 2, 0.0f);
+    for (int i = 0; i < frames; ++i) {
+        a.data[static_cast<size_t>(i) * 2] = 1.0f;
+        b.data[static_cast<size_t>(i) * 2 + 1] = 1.0f;
+    }
+    engine_mix_deck_reset(g_mix, 0, 2, 0.0);
+    engine_mix_deck_reset(g_mix, 1, 2, 0.0);
+    engine_mix_start(g_mix, 0);
+    const int fade = BEAT_RATE * 4;
+    engine_mix_queue_beats(g_mix, 1, 0, 48000.0, 96000.0, 48000.0, fade, 48000, 1.05);
+    Rendered r;
+    render(g_mix, &a, &b, BEAT_RATE * 7, r);
+    double worst = 0.0;
+    for (int i = 48000 + 100; i < 48000 + fade; ++i) {
+        const double l = r.pcm[static_cast<size_t>(i) * 2], rr = r.pcm[static_cast<size_t>(i) * 2 + 1];
+        worst = std::max(worst, std::fabs(l * l + rr * rr - 1.0));
+    }
+    CHECK(worst < 1e-3);
+    CHECK(std::fabs(r.pcm[static_cast<size_t>(48000 + fade) * 2 + 1] - 1.0f) < 1e-3f);
+
+    // A tone in the incoming deck comes out as one tone at the bent pitch.
+    for (int i = 0; i < frames; ++i) {
+        a.data[static_cast<size_t>(i) * 2] = 0.0f;
+        b.data[static_cast<size_t>(i) * 2] = b.data[static_cast<size_t>(i) * 2 + 1] = static_cast<float>(0.5 * std::sin(2.0 * M_PI * 997.0 * i / BEAT_RATE));
+    }
+    a.read = b.read = 0;
+    engine_mix_configure(g_mix, 2, BEAT_RATE, 1024);
+    engine_mix_deck_reset(g_mix, 0, 2, 0.0);
+    engine_mix_deck_reset(g_mix, 1, 2, 0.0);
+    engine_mix_start(g_mix, 0);
+    // A fade of one frame: the rest of the hold is the glide, here so long that it is flat.
+    engine_mix_queue_beats(g_mix, 1, 0, 4800.0, 96000.0, 4800.0, BEAT_RATE * 6, 48000, 1.05);
+    Rendered t;
+    render(g_mix, &a, &b, BEAT_RATE * 6, t);
+    // Undo the (known) fade-in gain before looking at the tone.
+    std::vector<float> tone(32768 * 2);
+    for (int i = 0; i < 32768; ++i) {
+        const int at = 4800 + BEAT_RATE * 3 + i;
+        const double gain = std::sin(0.5 * M_PI * (at - 4800) / (BEAT_RATE * 6.0));
+        tone[static_cast<size_t>(i) * 2] = tone[static_cast<size_t>(i) * 2 + 1] = static_cast<float>(t.pcm[static_cast<size_t>(at) * 2] / gain);
+    }
+    const double db = sine_residual_db(tone.data(), 32768, 2, 997.0 * 1.05, static_cast<double>(BEAT_RATE));
+    std::printf("  beat sync at 1.05: tone residual %.1f dB\n", db);
+    CHECK(db < -90.0);
+}
+
+void beat_sync_slips_and_falls_back() {
+    const BeatCase c = beat_case(120.0, 0.0, 118.0, 0.1);
+    const int fade = static_cast<int>(std::lround(2 * c.bar));
+    auto run = [&](size_t bufferedB, double lastStart, double rate, int lateBy, int seconds, Rendered& r) {
+        engine_mix_configure(g_mix, 2, BEAT_RATE, 1024);
+        Source a = beats(c.bpmA, c.firstA, 20.0, 0);
+        Source b = beats(c.bpmB, c.firstB, 20.0, 1);
+        b.available = bufferedB;
+        engine_mix_deck_reset(g_mix, 0, 2, 0.0);
+        engine_mix_deck_reset(g_mix, 1, 2, 0.0);
+        engine_mix_start(g_mix, 0);
+        render(g_mix, &a, &b, lateBy, r);
+        engine_mix_queue_beats(g_mix, 1, 24000, c.startAt, c.bar, lastStart, fade, 48000, rate);
+        const int rest = BEAT_RATE * seconds - lateBy;
+        // B's writer gets going one second after the planned entry.
+        const int stall = static_cast<int>(c.startAt) + BEAT_RATE - lateBy;
+        render(g_mix, &a, &b, stall, r);
+        b.available = SIZE_MAX;
+        render(g_mix, &a, &b, rest - stall, r);
+    };
+    const int planned = static_cast<int>(std::ceil(c.startAt));
+    {
+        Rendered r; // the successor is not there on time: one bar later
+        run(100, c.startAt + 3 * c.bar, c.rate, 0, 19, r);
+        const auto* entry = find_event(r, ENGINE_EV_BEAT_FADE);
+        CHECK(entry != nullptr);
+        if (entry) CHECK_EQ(entry->offset, static_cast<int>(std::ceil(c.startAt + c.bar)));
+        CHECK(find_event(r, ENGINE_EV_UNDERRUN) == nullptr);
+    }
+    {
+        Rendered r; // queued two bars and a bit late: the next bar line
+        run(SIZE_MAX, c.startAt + 6 * c.bar, c.rate, planned + static_cast<int>(2.2 * c.bar), 19, r);
+        const auto* entry = find_event(r, ENGINE_EV_BEAT_FADE);
+        CHECK(entry != nullptr);
+        if (entry) CHECK_EQ(entry->offset, static_cast<int>(std::ceil(c.startAt + 3 * c.bar)));
+    }
+    {
+        Rendered r; // no bar left: the equal-power tail (24000 frames before A's end at 20 s)
+        run(100, c.startAt + 0.5 * c.bar, c.rate, 0, 21, r);
+        CHECK(find_event(r, ENGINE_EV_BEAT_FADE) == nullptr);
+        const auto* tail = find_event(r, ENGINE_EV_CROSSFADE);
+        CHECK(tail != nullptr);
+        if (tail) CHECK_EQ(tail->offset, BEAT_RATE * 20 - 24000);
+    }
+    for (double rate : {1.2, 0.5, static_cast<double>(NAN)}) {
+        Rendered r; // tempi too far apart for the bend: never planned
+        run(SIZE_MAX, c.startAt + 6 * c.bar, rate, 0, 21, r);
+        CHECK(find_event(r, ENGINE_EV_BEAT_FADE) == nullptr);
+        CHECK(find_event(r, ENGINE_EV_CROSSFADE) != nullptr);
+    }
+}
+
+/** The current deck runs out inside the fade (its duration was wrong): no jump in the incoming gain. */
+void beat_sync_survives_a_short_deck() {
+    engine_mix_configure(g_mix, 2, BEAT_RATE, 1024);
+    Source a, b;
+    a.data.assign(static_cast<size_t>(BEAT_RATE) * 3 * 2, 0.0f);
+    b.data.assign(static_cast<size_t>(BEAT_RATE) * 9 * 2, 1.0f);
+    a.ended = false; // not known when the fade starts
+    engine_mix_deck_reset(g_mix, 0, 2, 0.0);
+    engine_mix_deck_reset(g_mix, 1, 2, 0.0);
+    engine_mix_start(g_mix, 0);
+    engine_mix_queue_beats(g_mix, 1, 0, 48000.0, 96000.0, 48000.0, BEAT_RATE * 4, 48000, 0.97);
+    Rendered r;
+    render(g_mix, &a, &b, BEAT_RATE * 3 - 2048, r);
+    a.ended = true;
+    render(g_mix, &a, &b, BEAT_RATE * 4, r);
+    float step = 0.0f;
+    for (size_t i = 48000 + 200; i + 1 < r.pcm.size() / 2; ++i) step = std::max(step, std::fabs(r.pcm[(i + 1) * 2] - r.pcm[i * 2]));
+    CHECK(step < 1e-3f);
+    CHECK(std::fabs(r.pcm[r.pcm.size() - 1] - 1.0f) < 1e-3f);
+    const auto* released = find_event(r, ENGINE_EV_RELEASED);
+    CHECK(released != nullptr);
+    if (released) CHECK_EQ(released->offset, BEAT_RATE * 3);
+    CHECK(find_event(r, ENGINE_EV_UNDERRUN) == nullptr);
+}
+
+/** Under varispeed the whole mix scales; the playhead stays monotonic through entry and glide. */
+void beat_sync_under_varispeed() {
+    const BeatCase c = beat_case(125.0, 0.0, 122.0, 0.2);
+    engine_mix_configure(g_mix, 2, BEAT_RATE, 1024);
+    Source a = beats(c.bpmA, c.firstA, 30.0, 0);
+    Source b = beats(c.bpmB, c.firstB, 40.0, 1);
+    engine_mix_deck_reset(g_mix, 0, 2, 0.0);
+    engine_mix_deck_reset(g_mix, 1, 2, 0.0);
+    engine_mix_start(g_mix, 0);
+    engine_mix_set_rate(g_mix, 1.31);
+    engine_mix_queue_beats(g_mix, 1, 0, c.startAt, c.bar, c.startAt, static_cast<int>(2 * c.bar), 48000, c.rate);
+    double last = 0.0;
+    int deck = 0;
+    bool monotonic = true;
+    Rendered r;
+    for (int i = 0; i < BEAT_RATE * 14 / 128; ++i) {
+        render(g_mix, &a, &b, 128, r);
+        const double at = engine_mix_position(g_mix);
+        if (g_mix.playDeck != deck) { deck = g_mix.playDeck; last = 0.0; CHECK(at < 256.0); }
+        monotonic = monotonic && at >= last && at - last < 128 * 1.31 * 1.09 + 2.0;
+        last = at;
+    }
+    CHECK(monotonic);
+    CHECK_EQ(deck, 1);
+    const auto* entry = find_event(r, ENGINE_EV_BEAT_FADE);
+    CHECK(entry != nullptr);
+    if (entry) CHECK(std::fabs(entry->offset * 1.31 - c.startAt) < 4.0);
+    CHECK_EQ(g_mix.underruns, 0u);
+}
+
 } // namespace
 
 int main() {
@@ -453,6 +712,11 @@ int main() {
     position_follows_origin_and_boundary();
     crossfade_is_equal_power_over_the_tail();
     crossfade_waits_for_the_writer();
+    beat_sync_locks_the_bars();
+    beat_sync_is_equal_power_and_clean();
+    beat_sync_slips_and_falls_back();
+    beat_sync_survives_a_short_deck();
+    beat_sync_under_varispeed();
     unity_is_bit_exact_and_returns_exact();
     varispeed_sine_stays_clean();
     underruns_count_only_primed_and_lose_nothing();

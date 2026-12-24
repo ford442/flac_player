@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
 import type { PlaylistTrack, SortBy, LibraryStats, TagInfo } from '../types/library';
-import { useLibraryCatalog, type LibraryFilters } from '../api/library';
+import { DEFAULT_MIX_FILTER, useLibraryCatalog, type LibraryFilters, type MixFilter } from '../api/library';
 import { markLibraryRowTrashed, patchLibraryRow } from '../catalog/libraryRows';
 import { trashTrack as trashTrackRequest, triggerMusicResync, updateSampleMetadata } from '../api/songApi';
 import { clearMetadataCache } from '../storage/metadataCache';
@@ -41,6 +41,9 @@ export interface LibraryState {
   setSelectedTags: Dispatch<SetStateAction<string[]>>;
   untaggedOnly: boolean;
   setUntaggedOnly: (value: boolean) => void;
+  /** Tempo range and key. */
+  mixFilter: MixFilter;
+  setMixFilter: (patch: Partial<MixFilter>) => void;
   sortBy: SortBy;
   setSortBy: (sort: SortBy) => void;
   storageSourceFilter: StorageSourceFilter;
@@ -68,15 +71,18 @@ export function useLibraryState(
   const [minRating, setMinRating] = useState(0);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [untaggedOnly, setUntaggedOnly] = useState(false);
+  const [mixFilter, setMixFilterState] = useState<MixFilter>(DEFAULT_MIX_FILTER);
+  const setMixFilter = useCallback((patch: Partial<MixFilter>) => setMixFilterState((prev) => ({ ...prev, ...patch })), []);
   const [sortBy, setSortBy] = useState<SortBy>('date');
   const [storageSourceFilter, setStorageSourceFilter] = useState<StorageSourceFilter>('all');
   const [isResyncingLibrary, setIsResyncingLibrary] = useState(false);
 
   const search = useDebounced(searchQuery.trim(), SEARCH_DEBOUNCE_MS);
+  const mix = useDebounced(mixFilter, SEARCH_DEBOUNCE_MS);
   // A filter change resets paging (#258 bug 10).
   const filters = useMemo<LibraryFilters>(
-    () => ({ search, minRating, tags: selectedTags, untaggedOnly, sortBy }),
-    [search, minRating, selectedTags, untaggedOnly, sortBy],
+    () => ({ search, minRating, tags: selectedTags, untaggedOnly, sortBy, ...mix }),
+    [search, minRating, selectedTags, untaggedOnly, sortBy, mix],
   );
   const catalog = useLibraryCatalog(filters, {
     enabled,
@@ -153,6 +159,7 @@ export function useLibraryState(
     minRating, setMinRating,
     selectedTags, setSelectedTags,
     untaggedOnly, setUntaggedOnly,
+    mixFilter, setMixFilter,
     sortBy, setSortBy,
     storageSourceFilter, setStorageSourceFilter,
     isResyncingLibrary,

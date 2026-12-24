@@ -30,10 +30,12 @@ export class QueueCursor {
   private preloaded: QueueEntry | null = null;
   /** Ends the in-flight preload requests when the successor changes or playback stops. */
   private preloadAbort: AbortController | null = null;
+  /** Settles once the backend was given `preloaded` (a local file has to be opened first). */
+  private handedOver: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly store: PlayerStore,
-    private readonly deps: Pick<EngineDeps, 'candidateUrls' | 'resolveLocalFile'>,
+    private readonly deps: Pick<EngineDeps, 'candidateUrls' | 'resolveLocalFile' | 'readBeatGrid'>,
     /** The backend playing now: a preload started on another one is dropped. */
     private readonly liveBackend: () => AudioBackend | null,
   ) {}
@@ -202,7 +204,7 @@ export class QueueCursor {
     if (trackSource(usable.track) === 'local') {
       // Gapless into a local track: hand the backend its file (#284).
       if (!backend.getCapabilities().localFiles) return;
-      void this.deps.resolveLocalFile(usable.track).then((file) => {
+      this.handedOver = this.deps.resolveLocalFile(usable.track).then((file) => {
         if (this.preloaded !== usable || this.liveBackend() !== backend || abort.signal.aborted) return;
         backend.preload({ source: { blob: file, name: file.name }, key, duration }, { signal: abort.signal });
       }, () => { /* the track reports why when it is played */ });
@@ -213,6 +215,23 @@ export class QueueCursor {
     const url = this.deps.candidateUrls(usable.track.url)[0] ?? usable.track.url;
     const source: AudioSource = { url, size };
     backend.preload({ source, key, duration }, { signal: abort.signal });
+    this.handedOver = Promise.resolve();
+  }
+
+  /**
+   * Look up the grids of the playing track and its preloaded successor for a beat-synced
+   * transition, and hand them to `backend`. Run again when a tap or a measurement changed
+   * one of them. Resolves with the successor when it has no grid (yet).
+   */
+  async sendBeats(backend: AudioBackend, current: PlaylistTrack | null): Promise<PlaylistTrack | null> {
+    const pre = this.preloaded;
+    if (!pre || !current || !backend.getCapabilities().beatSync) return null;
+    const grids = await Promise.all([
+      this.deps.readBeatGrid(current), this.deps.readBeatGrid(pre.track), this.handedOver,
+    ]).catch(() => null);
+    if (!grids || this.preloaded !== pre || this.liveBackend() !== backend) return null;
+    backend.setTransitionBeats(pre.track.url, { current: grids[0], next: grids[1] });
+    return grids[1] ? null : pre.track;
   }
 
   /** Forget the preloaded successor and end its requests. */

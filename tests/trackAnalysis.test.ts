@@ -6,7 +6,7 @@ import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { CatalogDb, type CatalogAnalysis, type CatalogTrack } from '../src/catalog/db';
 import {
   analysisRowFor, analysisSignature, applyAnalysis, catalogKeyOf, keyString, mergeAnalysis, needsAnalysis,
-  refreshAlbumGains, writeAnalysisResults, MAX_ANALYSIS_ATTEMPTS, type AnalysisWrite,
+  analysedLevel, readBeatGrid, readMergedRow, refreshAlbumGains, writeAnalysisResults, writeTappedTempo, MAX_ANALYSIS_ATTEMPTS, type AnalysisWrite,
 } from '../src/catalog/trackAnalysis';
 import { buildAggregates, rebuildAggregates } from '../src/catalog/aggregates';
 import { mergeLoudnessHistograms, lufsToEnergy, type LoudnessHistogram } from '../src/analysis/loudness';
@@ -14,6 +14,7 @@ import { ANALYZER_VERSION, type AnalysisOutput, type MainToWorker, type WorkerTo
 import {
   planAnalysis, TrackAnalysisScheduler, type AnalysisSchedulerDeps, type AnalysisWorkerPort,
 } from '../src/analysis/analysisScheduler';
+import { track } from './helpers/fakeEngine';
 import { createPlayerStore } from '../src/player/playerStore';
 
 const row = (id: string, extra: Partial<CatalogTrack> = {}): CatalogTrack => ({
@@ -86,6 +87,39 @@ describe('applyAnalysis', () => {
     // An album gain computed for another grouping does not apply.
     const moved = applyAnalysis({ ...plain, album: 'Other' }, analysis(plain, { level: 'full', loudness: loud, albumGain: { albumId: 'b|a', gainDb: -9.5, peak: 1.2 } }));
     expect(moved.replaygain_album_db).toBeUndefined();
+  });
+
+  it('adds tempo and key; a tap beats the host, the host beats the measurement', () => {
+    const r = row('m');
+    const measured = analysis(r, { level: 'full', bpm: 126.02, key: 'Am', camelot: '8A' });
+    expect(applyAnalysis(r, measured)).toMatchObject({ bpm: 126.02, key: 'Am', camelot: '8A' });
+    const host = row('m', { bpm: 125, key: 'C minor' });
+    expect(applyAnalysis(host, measured)).toMatchObject({ bpm: 125, key: 'Cm', camelot: '5A' });
+    expect(applyAnalysis(row('m', { bpm: 0, key: 'whatever' }), measured)).toMatchObject({ bpm: 126.02, key: 'Am' });
+    const tapped = { source: 'library' as const, sourceId: 'm', bpm: 63.5, updatedAt: 1 };
+    // Near half the measured tempo: exactly half of it, not what the finger did.
+    expect(applyAnalysis(host, measured, tapped)).toMatchObject({ bpm: 63.01, bpmTapped: true });
+    expect(applyAnalysis(r, undefined, tapped)).toMatchObject({ bpm: 63.5, bpmTapped: true });
+  });
+
+  it('reads a host key even before anything was analysed', () => {
+    const plain = row('plain');
+    const merged = mergeAnalysis([row('k', { key: 'A minor' }), plain], []);
+    expect(merged[0]).toMatchObject({ key: 'Am', camelot: '8A' });
+    expect(merged[1]).toBe(plain);
+  });
+
+  it('keeps using a version 1 analysis until the new full pass, but asks for that pass', () => {
+    const r = row('old');
+    const old = analysis(r, { version: 1, level: 'full', tags: { title: 'Kept' }, loudness: { integratedLufs: -10, rangeLu: 1, truePeak: 1, samplePeak: 1 } });
+    expect(applyAnalysis(r, old)).toMatchObject({ title: 'Kept', replaygain_track_db: -8 });
+    expect(analysedLevel(r, old)).toBe('tags');
+    expect(needsAnalysis(r, old, 'full')).toBe(true);
+    expect(needsAnalysis(r, old, 'tags')).toBe(false); // no second walk over the host for tags
+    // A failed new pass leaves the old measurement, still due.
+    const failed = analysisRowFor({ key: ['library', 'old'], signature: old.signature, level: 'full', error: 'net', output: { level: 'tags', tags: {}, specs: {} } }, old);
+    expect(failed).toMatchObject({ level: 'full', version: 1, loudness: { integratedLufs: -10 }, failure: { attempts: 1 } });
+    expect(needsAnalysis(r, failed, 'full')).toBe(true);
   });
 
   it('groups compilations by album artist in the aggregates', () => {
@@ -165,6 +199,33 @@ describe('storage', () => {
     expect((await db.analysis.get(['library', 'a']))!.albumGain).toBeUndefined();
   });
 
+  it('stores the grid and beats, and gives the mix the grid with a tapped tempo applied', async () => {
+    const a = row('a');
+    const grid = { period: 0.5, firstBeat: 0.1, firstDownbeat: 1.1, lastBeat: 95.1, confidence: 0.8, drift: false };
+    await db.tracks.put(a);
+    await writeAnalysisResults(db, [{
+      key: ['library', 'a'], signature: analysisSignature(a), level: 'full',
+      output: fullOutput(-14, { musical: { bpm: 120, bpmConfidence: 0.9, beatGrid: grid, key: 'Am', camelot: '8A', keyConfidence: 0.7 }, beats: new Float32Array([0.1, 0.6]) }),
+    }]);
+    expect(await db.analysis.get(['library', 'a'])).toMatchObject({ version: ANALYZER_VERSION, bpm: 120, beatGrid: grid, key: 'Am', camelot: '8A' });
+    expect(Array.from((await db.analysisData.get(['library', 'a']))!.beats!)).toHaveLength(2);
+    expect(await readBeatGrid(db, ['library', 'a'])).toEqual(grid);
+
+    await writeTappedTempo(db, ['library', 'a'], 61);
+    expect(await readMergedRow(db, ['library', 'a'])).toMatchObject({ bpm: 60, bpmTapped: true });
+    const halved = (await readBeatGrid(db, ['library', 'a']))!;
+    expect(halved.period).toBe(1);
+    expect(halved.firstBeat).toBeCloseTo(0.1, 9);
+    await writeTappedTempo(db, ['library', 'a'], 97); // nothing to do with the grid
+    expect(await readMergedRow(db, ['library', 'a'])).toMatchObject({ bpm: 97 });
+    expect(await readBeatGrid(db, ['library', 'a'])).toBeNull();
+    // The override outlives a sync and a new analysis; taking it back restores the measurement.
+    await writeTappedTempo(db, ['library', 'a'], null);
+    expect(await readBeatGrid(db, ['library', 'a'])).toEqual(grid);
+    await db.tracks.put({ ...a, size: 1 }); // another file now
+    expect(await readBeatGrid(db, ['library', 'a'])).toBeNull();
+  });
+
   it('rebuilds albums from merged tags', async () => {
     const a = row('a');
     await db.tracks.put(a);
@@ -188,7 +249,9 @@ describe('storage', () => {
     // Version 3 (DSP rack presets and impulse responses) comes along in the same upgrade.
     expect(await v2.rackPresets.count()).toBe(0);
     expect(await v2.impulseResponses.count()).toBe(0);
-    expect(v2.verno).toBe(3);
+    // Version 4: tap-tempo overrides.
+    expect(await v2.trackOverrides.count()).toBe(0);
+    expect(v2.verno).toBe(4);
     v2.close();
   });
 });
@@ -216,6 +279,14 @@ describe('planAnalysis', () => {
 
     const offline = planAnalysis(rows, analyses, { cached: new Set([cached.url]), fullLibrary: true, online: false, skip: new Set() });
     expect(offline.jobs.map((j) => j.row.id)).toEqual(['l', 'cached']);
+
+    // The track somebody waits for goes first, downloaded or not; offline only if it is here.
+    const wanted = (id: string, online: boolean) => planAnalysis(rows, analyses, {
+      cached: new Set([cached.url]), fullLibrary: false, online, skip: new Set(), wanted: keyString('library', id),
+    }).jobs.map((j) => `${j.row.id}:${j.level}`);
+    expect(wanted('fresh', true)).toEqual(['fresh:full', 'l:full', 'cached:full', 'current:tags', 'played:full']);
+    expect(wanted('fresh', false)).toEqual(['l:full', 'cached:full']);
+    expect(wanted('cached', false)).toEqual(['cached:full', 'l:full']);
   });
 });
 
@@ -285,6 +356,22 @@ describe('TrackAnalysisScheduler', () => {
     store.setState((st) => ({ transport: { ...st.transport, status: 'playing' } }));
     await until(async () => (await db.analysis.count()) === 1);
     expect(worker.paces()).toContain('background');
+  });
+
+  it('measures a requested track at once, and once', async () => {
+    await db.tracks.bulkPut([row('a'), row('b', { addedAt: 1 })]);
+    const measured = vi.fn();
+    const { scheduler: s } = make({ onMeasured: measured });
+    await s.start();
+    await until(async () => (await db.analysis.count()) === 2);
+    expect(measured).not.toHaveBeenCalled(); // tags only: no grid in there
+    s.request(track('b'));
+    await until(async () => (await db.analysis.get(['library', 'b']))?.level === 'full');
+    await until(() => measured.mock.calls.length === 1);
+    s.request(track('b'));
+    s.request(track('pasted', { source: 'url' }));
+    await until(() => s.getProgress().state === 'idle');
+    expect(worker.messages.flatMap((m) => (m.type === 'job' ? [`${m.job.key[1]}:${m.job.level}`] : []))).toEqual(['a:tags', 'b:tags', 'b:full']);
   });
 
   it('remembers "analyze library" and pausing', async () => {

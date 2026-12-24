@@ -142,6 +142,20 @@ describe('library query', () => {
     expect(ids(sortTracks(rows.slice(0, 3), 'play_count'))[0]).toBe('b');
   });
 
+  it('filters by tempo and key and sorts around the wheel', () => {
+    const mix = [
+      row('x', { bpm: 127.97, camelot: '8A' }), row('y', { bpm: 174, camelot: '9A' }), row('z', { bpm: 90, camelot: '8B' }),
+      row('w', { bpm: 128, camelot: '12A' }), row('none'),
+    ];
+    expect(ids(filterTracks(mix, f({ bpmMin: 128 })))).toEqual(['x', 'y', 'w']); // 127.97 reads 128
+    expect(ids(filterTracks(mix, f({ bpmMin: 80, bpmMax: 128 })))).toEqual(['x', 'z', 'w']);
+    expect(ids(filterTracks(mix, f({ bpmMax: 100 })))).toEqual(['z']); // unmeasured is not "slow"
+    expect(ids(filterTracks(mix, f({ camelot: '8A' })))).toEqual(['x']);
+    expect(ids(filterTracks(mix, f({ camelot: '8A', compatibleKeys: true })))).toEqual(['x', 'y', 'z']);
+    expect(ids(sortTracks([...mix].reverse(), 'bpm'))).toEqual(['z', 'x', 'w', 'y', 'none']);
+    expect(ids(sortTracks([...mix].reverse(), 'key'))).toEqual(['x', 'z', 'y', 'w', 'none']);
+  });
+
   it('shuffles stably per seed', () => {
     const many = Array.from({ length: 30 }, (_, i) => row(`r${i}`));
     expect(ids(sortTracks(many, 'random', 7))).toEqual(ids(sortTracks(many, 'random', 7)));

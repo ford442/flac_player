@@ -1,15 +1,17 @@
 // Track analysis ↔ catalog: which rows need analysing, how a result lands in IndexedDB,
 // and how it shows up in the library (merged into the row only where the host or the
 // folder scan left a field empty). ReplayGain from the file's tags wins over gains
-// derived from the measured loudness; the host's values win over both.
+// derived from the measured loudness; the host's values win over both. A tempo the
+// listener tapped (`trackOverrides`) wins over everything.
 
 import { albumReplayGain, trackReplayGain } from '../analysis/loudness';
-import { ANALYZER_VERSION, type AnalysisLevel, type AnalysisOutput } from '../analysis/protocol';
+import { effectiveTempo, parseKey, type BeatGrid } from '../analysis/musical';
+import { ANALYZER_USABLE_VERSION, ANALYZER_VERSION, type AnalysisLevel, type AnalysisOutput } from '../analysis/protocol';
 import type { PlaylistTrack } from '../types/library';
 import { parseLocalTrackId, trackSource, type TrackSource } from '../types/track';
 import { replayGainTagsToTrackFields } from '../utils/replayGain';
 import { albumKey } from './names';
-import type { CatalogAnalysis, CatalogAnalysisData, CatalogArtwork, CatalogDb, CatalogTrack } from './db';
+import type { CatalogAnalysis, CatalogAnalysisData, CatalogArtwork, CatalogDb, CatalogTrack, CatalogTrackOverride } from './db';
 
 export type CatalogKey = [TrackSource, string];
 
@@ -31,9 +33,20 @@ export function analysisSignature(row: Pick<PlaylistTrack, 'url' | 'size' | 'loc
   return `url:${row.url}|${row.size ?? ''}`;
 }
 
+/** Results of this version still hold (analysis/protocol.ts). */
+export function isUsableVersion(a: Pick<CatalogAnalysis, 'version'>): boolean {
+  return a.version >= ANALYZER_USABLE_VERSION && a.version <= ANALYZER_VERSION;
+}
+
 /** The analysis applies to this row as it is now. */
-export function isCurrentAnalysis(row: Pick<PlaylistTrack, 'url' | 'size' | 'local'>, a: CatalogAnalysis | undefined): a is CatalogAnalysis {
-  return !!a && a.version === ANALYZER_VERSION && a.signature === analysisSignature(row);
+export function isUsableAnalysis(row: Pick<PlaylistTrack, 'url' | 'size' | 'local'>, a: CatalogAnalysis | undefined): a is CatalogAnalysis {
+  return !!a && isUsableVersion(a) && a.signature === analysisSignature(row);
+}
+
+/** The pass `row` needs no more of: an older version's full pass counts as its tags pass. */
+export function analysedLevel(row: CatalogTrack, a: CatalogAnalysis | undefined): AnalysisLevel | null {
+  if (!isUsableAnalysis(row, a) || a.level === 'none') return null;
+  return a.level === 'full' && a.version === ANALYZER_VERSION ? 'full' : 'tags';
 }
 
 /** Attempts at one level before it is left alone (until the file or the analyzer changes). */
@@ -42,10 +55,9 @@ export const MAX_ANALYSIS_ATTEMPTS = 3;
 /** True when `row` should be analysed (again) at `target`. */
 export function needsAnalysis(row: CatalogTrack, a: CatalogAnalysis | undefined, target: AnalysisLevel): boolean {
   if (row.trashed) return false;
-  if (!isCurrentAnalysis(row, a)) return true;
-  const have = a.level === 'full' ? 2 : a.level === 'tags' ? 1 : 0;
-  const want = target === 'full' ? 2 : 1;
-  if (have >= want) return false;
+  if (!isUsableAnalysis(row, a)) return true;
+  const have = analysedLevel(row, a);
+  if (have === 'full' || have === target) return false;
   const failure = a.failure;
   return !failure || failure.level !== target || failure.attempts < MAX_ANALYSIS_ATTEMPTS;
 }
@@ -66,9 +78,25 @@ export function rowAlbumId(row: Pick<CatalogTrack, 'album' | 'albumArtist' | 'ar
   return albumKey((row.albumArtist || row.artist || row.author || '').trim(), row.album);
 }
 
+/** The listener's tap, the host's value or the measurement, in that order. */
+function applyMusical(out: CatalogTrack, a: CatalogAnalysis | undefined, override: CatalogTrackOverride | undefined): CatalogTrack {
+  if (override?.bpm) {
+    out.bpm = effectiveTempo(a, override.bpm).bpm;
+    out.bpmTapped = true;
+  } else {
+    out.bpm = out.bpm && out.bpm > 0 ? out.bpm : a?.bpm;
+  }
+  const host = parseKey(out.key) ?? parseKey(out.camelot);
+  out.key = host?.key ?? a?.key;
+  out.camelot = host?.camelot ?? a?.camelot;
+  return out;
+}
+
 /** `row` with the analysis filled into the fields the host / scan left empty. */
-export function applyAnalysis(row: CatalogTrack, a: CatalogAnalysis | undefined): CatalogTrack {
-  if (!isCurrentAnalysis(row, a) || a.level === 'none') return row;
+export function applyAnalysis(row: CatalogTrack, a: CatalogAnalysis | undefined, override?: CatalogTrackOverride): CatalogTrack {
+  if (!isUsableAnalysis(row, a) || a.level === 'none') {
+    return override || row.key || row.camelot ? applyMusical({ ...row }, undefined, override) : row;
+  }
   const { tags, specs } = a;
   const out: CatalogTrack = { ...row };
   if (tags.title && titleIsFileName(row)) out.title = tags.title;
@@ -103,20 +131,43 @@ export function applyAnalysis(row: CatalogTrack, a: CatalogAnalysis | undefined)
       }
     }
   }
-  return out;
+  return applyMusical(out, a, override);
 }
 
-/** Every row with its analysis applied. */
-export function mergeAnalysis(rows: readonly CatalogTrack[], analyses: readonly CatalogAnalysis[]): CatalogTrack[] {
-  if (analyses.length === 0) return rows as CatalogTrack[];
+/** Every row with its analysis (and what the listener set) applied. */
+export function mergeAnalysis(
+  rows: readonly CatalogTrack[],
+  analyses: readonly CatalogAnalysis[],
+  overrides: readonly CatalogTrackOverride[] = [],
+): CatalogTrack[] {
   const byKey = new Map(analyses.map((a) => [rowKeyString(a), a]));
-  return rows.map((row) => applyAnalysis(row, byKey.get(rowKeyString(row))));
+  const overrideByKey = new Map(overrides.map((o) => [rowKeyString(o), o]));
+  return rows.map((row) => applyAnalysis(row, byKey.get(rowKeyString(row)), overrideByKey.get(rowKeyString(row))));
 }
 
-/** Every catalog row, merged (aggregates and the album gain pass). */
+/** Every catalog row, merged. */
 export async function readMergedRows(db: CatalogDb): Promise<CatalogTrack[]> {
-  const [rows, analyses] = await Promise.all([db.tracks.toArray(), db.analysis.toArray()]);
-  return mergeAnalysis(rows, analyses);
+  const [rows, analyses, overrides] = await Promise.all([db.tracks.toArray(), db.analysis.toArray(), db.trackOverrides.toArray()]);
+  return mergeAnalysis(rows, analyses, overrides);
+}
+
+/** One track merged, live from the catalog; undefined when it has no row. */
+export async function readMergedRow(db: CatalogDb, key: CatalogKey): Promise<CatalogTrack | undefined> {
+  const [row, analysis, override] = await Promise.all([db.tracks.get(key), db.analysis.get(key), db.trackOverrides.get(key)]);
+  return row && applyAnalysis(row, analysis, override);
+}
+
+/** The beat grid to mix `key` by, with a tapped tempo applied; null when there is none. */
+export async function readBeatGrid(db: CatalogDb, key: CatalogKey): Promise<BeatGrid | null> {
+  const [row, analysis, override] = await Promise.all([db.tracks.get(key), db.analysis.get(key), db.trackOverrides.get(key)]);
+  if (!row || !isUsableAnalysis(row, analysis)) return null;
+  return effectiveTempo(analysis, override?.bpm).beatGrid ?? null;
+}
+
+/** Keep a tapped tempo for `key` on this device; null goes back to the measured one. */
+export async function writeTappedTempo(db: CatalogDb, key: CatalogKey, bpm: number | null, now = Date.now()): Promise<void> {
+  if (bpm === null) await db.trackOverrides.delete(key);
+  else await db.trackOverrides.put({ source: key[0], sourceId: key[1], bpm, updatedAt: now });
 }
 
 export interface AnalysisWrite {
@@ -130,7 +181,7 @@ export interface AnalysisWrite {
 /** The analysis row a job's outcome leaves (keeps a better earlier result when a retry fails). */
 export function analysisRowFor(write: AnalysisWrite, previous: CatalogAnalysis | undefined, now = Date.now()): CatalogAnalysis {
   const [source, sourceId] = write.key;
-  const prev = previous && previous.version === ANALYZER_VERSION && previous.signature === write.signature ? previous : undefined;
+  const prev = previous && isUsableVersion(previous) && previous.signature === write.signature ? previous : undefined;
   const output = write.output;
   const base: CatalogAnalysis = output
     ? {
@@ -145,6 +196,7 @@ export function analysisRowFor(write: AnalysisWrite, previous: CatalogAnalysis |
       ...(output.replayGain ? { replayGain: output.replayGain } : {}),
       ...(output.artwork ? { artworkHash: output.artwork.hash } : {}),
       ...(output.loudness ? { loudness: output.loudness } : {}),
+      ...output.musical,
       ...(output.loudness && prev?.albumGain ? { albumGain: prev.albumGain } : {}),
     }
     : prev ?? {
@@ -152,7 +204,11 @@ export function analysisRowFor(write: AnalysisWrite, previous: CatalogAnalysis |
     };
   if (prev?.level === 'full' && base.level !== 'full') {
     // A failed full retry that only re-read tags keeps the earlier full result.
-    Object.assign(base, { level: 'full', loudness: prev.loudness, albumGain: prev.albumGain, specs: { ...base.specs, duration: prev.specs.duration } });
+    const { bpm, bpmConfidence, beatGrid, key, camelot, keyConfidence } = prev;
+    Object.assign(base, {
+      level: 'full', version: prev.version, loudness: prev.loudness, albumGain: prev.albumGain,
+      specs: { ...base.specs, duration: prev.specs.duration }, bpm, bpmConfidence, beatGrid, key, camelot, keyConfidence,
+    });
   }
   if (write.error) {
     const attempts = prev?.failure?.level === write.level ? prev.failure.attempts + 1 : 1;
@@ -172,7 +228,10 @@ export async function writeAnalysisResults(db: CatalogDb, writes: readonly Analy
     await db.analysis.bulkPut(rows);
     const data: CatalogAnalysisData[] = writes
       .filter((w) => w.output?.level === 'full')
-      .map((w) => ({ source: w.key[0], sourceId: w.key[1], waveform: w.output!.waveform, histogram: w.output!.histogram }));
+      .map((w) => ({
+        source: w.key[0], sourceId: w.key[1], waveform: w.output!.waveform, histogram: w.output!.histogram,
+        ...(w.output!.beats ? { beats: w.output!.beats } : {}),
+      }));
     if (data.length > 0) await db.analysisData.bulkPut(data);
     const art = new Map<string, CatalogArtwork>();
     for (const w of writes) {
@@ -212,7 +271,7 @@ export async function refreshAlbumGains(db: CatalogDb, albumIds?: ReadonlySet<st
 
   const changed: CatalogAnalysis[] = [];
   for (const [albumId, tracks] of albums) {
-    const eligible = tracks.every(({ row, analysis }) => isCurrentAnalysis(row, analysis) && analysis.level === 'full'
+    const eligible = tracks.every(({ row, analysis }) => isUsableAnalysis(row, analysis) && analysis.level === 'full'
       && analysis.loudness?.integratedLufs != null && !hasReplayGain(row)
       && analysis.replayGain?.trackDb === undefined && analysis.replayGain?.albumDb === undefined);
     let gain: CatalogAnalysis['albumGain'];
