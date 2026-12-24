@@ -25,14 +25,16 @@
 #                   copy -O3 without measuring), WebGL2 only, 256 MiB heap cap, exceptions
 #                   on because libprojectM throws on a bad preset. No SDL, no -pthread.
 #
-# Warnings: standalone-dsp (first-party C++ only) compiles with -Wall -Wextra, the set
-# tests/native already holds to -Werror on the host. It is not -Werror here until a CI log
-# shows the pinned emcc is clean too. Third-party headers come in through -isystem
-# (dsp-third-party.sh) so their warnings stay theirs. projectm (libprojectM) is third-party
-# code and takes none. Warning flags do not change emitted code.
+# Warnings: standalone-dsp (first-party C++ only) compiles with -Wall -Wextra -Werror, as
+# tests/native does on the host; the pinned emcc's log is clean. Third-party headers come in
+# through -isystem (dsp-third-party.sh) so their warnings stay theirs. projectm (libprojectM)
+# is third-party code and takes none. Warning flags do not change emitted code.
 #
-# -flto is deliberately in neither: it is a follow-up on the pin, to be measured on
-# standalone-dsp only, never projectm.
+# -flto is off: measured on standalone-dsp with emsdk 6.0.11, it made dsp-chain.wasm 1.8%
+# larger (175622 vs 172558 bytes) with identical golden hashes and no faster role
+# (scripts/bench-dsp-quantum.mjs; EQ + limiter was 3-5% slower, the rest within noise). The
+# module is one translation unit, so there is nothing of ours left to inline across. Measure
+# again if it gains a second one. Never tried on projectm.
 #
 # --debug (projectm only): -O0 -g ASSERTIONS SAFE_HEAP.
 
@@ -52,13 +54,19 @@ wasm_profile() {
   local opt=(-O3 -DNDEBUG -msimd128)
   local debug_opt=(-O0 -g -s ASSERTIONS=1 -s SAFE_HEAP=1)
   local audio_cc=(-std=c++17 -fno-exceptions -fno-rtti)
-  local warn=(-Wall -Wextra)
+  local warn=(-Wall -Wextra -Werror)
 
   case "$name" in
     standalone-dsp)
       [[ "$debug" -eq 0 ]] || { echo "wasm_profile: standalone-dsp has no --debug" >&2; return 1; }
-      WASM_CODEGEN_FLAGS=("${opt[@]}" "${audio_cc[@]}" "${warn[@]}" -fno-threadsafe-statics)
-      # Memory budget (growth stays off, so this is all the module ever has):
+      # Fixed memory and stack, also handed to the compiler: dsp_wasm_entry.cpp checks the
+      # budget below against them at compile time.
+      local memory stack=65536
+      memory="$(_wasm_mib 10)"
+      WASM_CODEGEN_FLAGS=("${opt[@]}" "${audio_cc[@]}" "${warn[@]}" -fno-threadsafe-statics
+        -DDSP_WASM_MEMORY_BYTES="$memory" -DDSP_WASM_STACK_BYTES="$stack")
+      # Memory budget (growth stays off, so this is all the module ever has; the budgets are
+      # static_asserted in dsp_wasm_entry.cpp, dsp_stretch.h and dsp_convolver.h):
       #   ~1.31 MiB static data (scratch, FFT tables, the stretch stage's input copy,
       #        ~0.35 MiB for the engine: engine_mixer.h deck windows + history, the two
       #        dsp_sinc.h converters and the sinc table, and ~0.03 MiB for the rack's
@@ -80,9 +88,9 @@ wasm_profile() {
       #   growth on (the worklet's views over memory must never detach).
       WASM_LINK_FLAGS=(
         -s STANDALONE_WASM=1 --no-entry
-        -s INITIAL_MEMORY="$(_wasm_mib 10)"
+        -s INITIAL_MEMORY="$memory"
         -s ALLOW_MEMORY_GROWTH=0
-        -s STACK_SIZE=65536
+        -s STACK_SIZE="$stack"
         -s MODULARIZE=1
         -s ENVIRONMENT="web,worker"
       )

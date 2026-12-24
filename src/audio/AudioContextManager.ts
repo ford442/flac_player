@@ -1,21 +1,14 @@
 import { buildAudioContextOptions, openAudioContext } from './contextContract';
-import { EQChain, DEFAULT_EQ_BANDS } from './EQChain';
-import {
-  DSP_MAX_CHANNELS,
-  DspChainNode,
-  isDspWasmDisabledByUrl,
-  isDspWasmSupported,
-  type DspChainSettings,
-} from './DspChainNode';
-import type { DspRackIr, DspRackWire } from './worklets/dspChainMessages';
-import { applyAnalyserPolicy } from './analyserPolicy';
-import { setAnalysisTap } from './analysisRing';
+import { DEFAULT_EQ_BANDS } from './EQChain';
+import { isDspWasmDisabledByUrl, isDspWasmSupported, type DspChainNode, type DspChainSettings } from './DspChainNode';
+import { AudioGraph, dspChannelCount } from './audioGraph';
+import { ContextLifecycle, IDLE_SUSPEND_MS, type AudioGraphState } from './contextLifecycle';
+import { RackTap, type RackIrAtRate, type RackStatus } from './rackTap';
+import type { DspRackWire } from './worklets/dspChainMessages';
 import { sharedLoudnessMeter, type LoudnessReading } from './loudnessMeter';
-import { LimiterNode } from './LimiterNode';
 import {
   DEFAULT_AUDIO_CONTEXT_POLICY,
   chooseContextSampleRate,
-  destinationChannelCount,
   latencyHintsEqual,
   latencyModeToHint,
   isRenderSizeHintSupported,
@@ -30,6 +23,9 @@ import {
   type RenderSizeHint,
   type RenderSizeMode,
 } from './sampleRatePolicy';
+
+export { IDLE_SUSPEND_MS };
+export type { AudioGraphState, RackIrAtRate, RackStatus };
 
 export interface EnsureTrackAudioOptions {
   sampleRate?: number;
@@ -76,32 +72,6 @@ export interface AudioOutputInfo {
 
 export type DspEngine = 'wasm' | 'web-audio';
 
-/** An impulse response prepared for one context rate (src/audio/rack/rackController.ts). */
-export interface RackIrAtRate extends DspRackIr {
-  sampleRate: number;
-}
-
-/**
- * Where the rack (src/engine/dsp_graph.h, in the dsp-chain worklet) stands, for Settings and
- * the rack controller. `ready`: the worklet runs it. `pending`: no graph yet, or the module
- * is loading; settings are kept and applied when it attaches. `unavailable`: the Web Audio
- * fallback plays (it has no rack) and `reason` says why.
- */
-export interface RackStatus {
-  state: 'ready' | 'pending' | 'unavailable';
-  reason: string | null;
-  /** Context rate the rack runs at (null before a graph exists). */
-  sampleRate: number | null;
-  /** The worklet's channel count. */
-  channels: number;
-  /** IR taps per channel the convolver holds (0 unless ready). */
-  maxIrFrames: number;
-  /** Id of the impulse response the worklet holds, or null. */
-  irLoaded: string | null;
-  /** '' = system default output; the per-device preset memory is keyed by it. */
-  sinkId: string;
-}
-
 /**
  * Who changes the source rate: 'graph' = a buffered source playing varispeed
  * into the chain (the engine worklet's mixer), whose
@@ -125,32 +95,13 @@ export interface PitchHoldInfo {
 /** A rate this close to 1 needs no pitch hold (dsp_stretch.h DSP_STRETCH_UNITY_EPSILON). */
 const UNITY_RATE_EPSILON = 1e-4;
 
-/**
- * Lifecycle of the shared context as the rest of the app sees it. `interrupted`
- * is WebKit's state while a call / Siri holds the audio session; `none` is
- * before the first graph.
- */
-export type AudioGraphState = 'none' | 'running' | 'suspended' | 'interrupted' | 'closed';
-
-/** Paused this long, the context is suspended (stops rendering EQ / analyser, releases the iOS session). */
-export const IDLE_SUSPEND_MS = 10_000;
-
 /** A device id, or Chromium's `{ type: 'none' }` ("render, but play nowhere"). */
 type SinkTarget = string | { type: 'none' };
-
-/** Longest ensureForTrack waits for the DSP worklet before playing through the fallback. */
-const DSP_ATTACH_WAIT_MS = 1500;
 
 type SinkAudioContext = AudioContext & {
   sinkId?: string | { type: string };
   setSinkId?: (sinkId: SinkTarget) => Promise<void>;
 };
-
-/** Safari's Audio Session API (16.4+). */
-type NavigatorWithAudioSession = Navigator & { audioSession?: { type: string } };
-
-/** Events that count as a user activation for `resume()` on WebKit / Chromium. */
-const GESTURE_EVENTS = ['pointerdown', 'pointerup', 'keydown', 'touchend'] as const;
 
 /** True when `AudioContext.setSinkId` exists (Chromium 110+). */
 export function isAudioContextSinkSupported(): boolean {
@@ -168,6 +119,10 @@ export function isAudioContextSinkSupported(): boolean {
  * nodes: ReplayGain Gain -> EQ -> limiter (DynamicsCompressorNode, no look-ahead
  * or true-peak detection) -> master Gain.
  *
+ * The parts: audioGraph.ts (those nodes, one set per context), contextLifecycle.ts
+ * (unlock, resume, idle suspend, state) and rackTap.ts (DSP rack and analysis ring).
+ * This class owns the context, the stored settings and the rebuild policy.
+ *
  * The context is created lazily at the device rate by {@link ensureForTrack} (or
  * {@link unlock}, inside a user gesture) and kept for the page's lifetime; latency,
  * render-size or (opt-in) file-rate changes rebuild it. Setters (volume, EQ,
@@ -181,18 +136,8 @@ export function isAudioContextSinkSupported(): boolean {
  */
 export class AudioContextManager {
   private context: AudioContext | null = null;
-  /** Fallback chain: ReplayGain (with pre-amp) -> EQ -> limiter -> master volume. */
-  private replayGain: GainNode | null = null;
-  private masterGain: GainNode | null = null;
-  private eqChain: EQChain | null = null;
-  private limiter: LimiterNode | null = null;
-  private analyser: AnalyserNode | null = null;
-  /** Unity fan-in for backend sources; routed to the DSP worklet or the fallback chain. */
-  private inputGain: GainNode | null = null;
-  private dspChain: DspChainNode | null = null;
-  private dspAttach: Promise<void> = Promise.resolve();
-  /** attachDspChain() is loading the module: pitch hold is not known to be missing yet. */
-  private dspPending = false;
+  /** The nodes on `context` (null until they are built). */
+  private graph: AudioGraph | null = null;
   private replayGainLinear = 1;
   private limiterEnabled = false;
   private volume = 1;
@@ -200,13 +145,14 @@ export class AudioContextManager {
   private preservePitch = true;
   private rateSource: RateSource = 'graph';
   private eqGains: number[] = DEFAULT_EQ_BANDS.map(() => 0);
-  private rackWire: DspRackWire | null = null;
-  private rackIr: RackIrAtRate | null = null;
-  private rackIrLoaded: string | null = null;
-  /** Why the last attempt to load the dsp-chain worklet failed (rack status reason). */
-  private dspError: string | null = null;
-  private readonly rackListeners = new Set<() => void>();
-  private rackStatus: RackStatus | null = null;
+  private readonly rack = new RackTap({
+    context: () => this.context,
+    dsp: () => this.dsp,
+    dspPending: () => this.graph?.dspPending ?? false,
+    dspError: () => this.graph?.dspError ?? null,
+    channels: (ctx) => dspChannelCount(ctx, this.lastTrackChannels),
+    sinkId: () => this.sinkId,
+  });
   private policy: AudioContextOptionsPolicy = { ...DEFAULT_AUDIO_CONTEXT_POLICY };
   private appliedLatencyHint: AudioContextLatencyHint = this.policy.latencyHint;
   private appliedRenderSizeHint: RenderSizeHint | undefined = undefined;
@@ -218,14 +164,10 @@ export class AudioContextManager {
   private sinkId = '';
   /** Rates whose constructor threw; skipped so each track does not retry them. */
   private readonly rejectedSampleRates = new Set<number>();
-  private readonly stateListeners = new Set<(state: AudioGraphState) => void>();
-  private lastState: AudioGraphState = 'none';
-  /** Something is playing or about to (the engine's transport, not the context's state). */
-  private playbackActive = false;
-  private idleTimer: ReturnType<typeof setTimeout> | null = null;
-  private lifecycleInstalled = false;
+  private readonly lifecycle: ContextLifecycle;
 
-  constructor(private readonly idleSuspendMs = IDLE_SUSPEND_MS) {
+  constructor(idleSuspendMs = IDLE_SUSPEND_MS) {
+    this.lifecycle = new ContextLifecycle(() => this.context, () => { this.initialize(); }, idleSuspendMs);
     if (isNativeRateRequestedByUrl()) this.policy.recreateOnSampleRateMismatch = true;
   }
 
@@ -287,7 +229,7 @@ export class AudioContextManager {
   async ensureForTrack(options: EnsureTrackAudioOptions = {}): Promise<AudioContext> {
     if (options.channels && options.channels > 0) {
       this.lastTrackChannels = options.channels;
-      this.applyDestinationChannels();
+      this.graph?.applyDestinationChannels();
     }
     // Device rate unless the (opt-in) native-rate policy asks for the file's.
     const targetRate = this.policy.recreateOnSampleRateMismatch
@@ -314,7 +256,7 @@ export class AudioContextManager {
     } else {
       context = this.context;
     }
-    await this.waitForDspAttach();
+    await this.graph?.waitForDsp();
     return context;
   }
 
@@ -336,7 +278,7 @@ export class AudioContextManager {
 
   /** Analyser of the live graph, or null before the first track opens one. */
   getAnalyser(): AnalyserNode | null {
-    return this.analyser;
+    return this.graph?.analyser ?? null;
   }
 
   /**
@@ -344,17 +286,17 @@ export class AudioContextManager {
    * count, 2..8). A source that renders its own channel layout (the engine) outputs this many.
    */
   getGraphWidth(): number {
-    return this.dspChannelCount(this.getContext());
+    return dspChannelCount(this.getContext(), this.lastTrackChannels);
   }
 
   connectInput(node: AudioNode): void {
     this.getContext();
-    node.connect(this.inputGain!);
+    node.connect(this.graph!.inputGain);
   }
 
   /** Which engine runs speaker DSP for Web Audio backends right now. */
   getDspEngine(): DspEngine {
-    return this.dspChain ? 'wasm' : 'web-audio';
+    return this.dsp ? 'wasm' : 'web-audio';
   }
 
   getSinkId(): string {
@@ -368,7 +310,7 @@ export class AudioContextManager {
    */
   async setSinkId(sinkId: string): Promise<boolean> {
     this.sinkId = sinkId;
-    this.notifyRack();
+    this.rack.notify();
     const ctx = this.context as SinkAudioContext | null;
     if (!ctx || typeof ctx.setSinkId !== 'function') return true;
     if (this.currentContextSinkId(ctx) === sinkId && !isSilentSink(ctx.sinkId)) return true;
@@ -378,7 +320,7 @@ export class AudioContextManager {
     } catch (err) {
       console.warn('[AudioContextManager] setSinkId rejected; using default output', err);
       this.sinkId = '';
-      this.notifyRack();
+      this.rack.notify();
       try {
         await ctx.setSinkId('');
       } catch {
@@ -413,7 +355,7 @@ export class AudioContextManager {
 
   /** Seconds the dsp-chain limiter delays the output while it is on (0 off, or on the fallback). */
   getLimiterLatency(): number {
-    return this.limiterEnabled && this.dspChain ? this.dspChain.limiterLatency : 0;
+    return this.limiterEnabled && this.dsp ? this.dsp.limiterLatency : 0;
   }
 
   /**
@@ -427,10 +369,7 @@ export class AudioContextManager {
 
   /** Seconds the rack delays the output: the convolver's block while it runs (0 otherwise). */
   getRackLatency(): number {
-    const wire = this.rackWire;
-    const dsp = this.dspChain;
-    if (!dsp || !wire || wire.ab || !wire.enabled[2] || this.rackIrLoaded === null) return 0;
-    return dsp.rackConvolverLatency;
+    return this.rack.latency();
   }
 
   /**
@@ -438,13 +377,11 @@ export class AudioContextManager {
    * Kept across graph rebuilds and sent to every new dsp-chain worklet; null = all off.
    */
   setRack(wire: DspRackWire | null): void {
-    this.rackWire = wire;
-    if (wire) this.dspChain?.setRack(wire);
-    this.notifyRack();
+    this.rack.setRack(wire);
   }
 
   getRack(): DspRackWire | null {
-    return this.rackWire;
+    return this.rack.getRack();
   }
 
   /**
@@ -453,81 +390,17 @@ export class AudioContextManager {
    * rate). Resolves whether the worklet holds it; null clears the stored IR.
    */
   async setRackIr(ir: RackIrAtRate | null): Promise<boolean> {
-    this.rackIr = ir;
-    if (!ir) {
-      this.rackIrLoaded = null;
-      this.notifyRack();
-      return true;
-    }
-    return this.sendRackIr(this.dspChain);
-  }
-
-  private async sendRackIr(dsp: DspChainNode | null): Promise<boolean> {
-    const ir = this.rackIr;
-    const ctx = this.context;
-    if (!dsp || !ir || !ctx || ir.sampleRate !== ctx.sampleRate) return false;
-    const loaded = await dsp.loadRackIr(ir);
-    if (this.dspChain === dsp && this.rackIr === ir) {
-      this.rackIrLoaded = loaded ? ir.id : null;
-      this.notifyRack();
-    }
-    return loaded;
+    return this.rack.setIr(ir);
   }
 
   /** Where the rack stands (stable object between changes, for useSyncExternalStore). */
   getRackStatus(): RackStatus {
-    const ctx = this.context;
-    const dsp = this.dspChain;
-    let state: RackStatus['state'];
-    let reason: string | null = null;
-    if (isDspWasmDisabledByUrl()) {
-      state = 'unavailable';
-      reason = 'The DSP rack runs in the WebAssembly chain, which ?dsp=webaudio turns off (the Web Audio fallback has no rack).';
-    } else if (ctx && !isDspWasmSupported(ctx)) {
-      state = 'unavailable';
-      reason = 'This browser has no AudioWorklet or WebAssembly, so the WebAssembly DSP chain (and the rack in it) cannot run.';
-    } else if (dsp && dsp.rack) {
-      state = 'ready';
-    } else if (dsp) {
-      state = 'unavailable';
-      reason = 'The loaded dsp-chain.wasm has no rack (an outdated cached copy?); reload the page.';
-    } else if (this.dspPending || !ctx) {
-      state = 'pending';
-    } else {
-      state = 'unavailable';
-      reason = `The WebAssembly DSP chain failed to load${this.dspError ? ` (${this.dspError})` : ''}; the Web Audio fallback plays without the rack.`;
-    }
-    const next: RackStatus = {
-      state,
-      reason,
-      sampleRate: ctx ? ctx.sampleRate : null,
-      channels: dsp?.channels ?? (ctx ? this.dspChannelCount(ctx) : 2),
-      maxIrFrames: state === 'ready' ? dsp?.rack?.maxIrFrames ?? 0 : 0,
-      irLoaded: state === 'ready' ? this.rackIrLoaded : null,
-      sinkId: this.sinkId,
-    };
-    const prev = this.rackStatus;
-    if (prev && (Object.keys(next) as (keyof RackStatus)[]).every((k) => prev[k] === next[k])) return prev;
-    this.rackStatus = next;
-    return next;
+    return this.rack.getStatus();
   }
 
   /** Rack status changes (attach / detach, IR loaded, output device). */
   subscribeRackStatus(listener: () => void): () => void {
-    this.rackListeners.add(listener);
-    return () => {
-      this.rackListeners.delete(listener);
-    };
-  }
-
-  private notifyRack(): void {
-    for (const listener of this.rackListeners) {
-      try {
-        listener();
-      } catch (err) {
-        console.warn('[AudioContextManager] rack listener failed', err);
-      }
-    }
+    return this.rack.subscribe(listener);
   }
 
   /** Who holds pitch at the current source rate (see {@link setSourceRate}). */
@@ -535,9 +408,9 @@ export class AudioContextManager {
     const offUnity = Math.abs(this.sourceRate - 1) > UNITY_RATE_EPSILON;
     if (!this.preservePitch || !offUnity) return { by: 'none', unavailable: false, latency: 0 };
     if (this.rateSource === 'element') return { by: 'element', unavailable: false, latency: 0 };
-    const dsp = this.dspChain;
+    const dsp = this.dsp;
     if (dsp?.canHoldPitch) return { by: 'dsp-chain', unavailable: false, latency: dsp.stretchLatency };
-    return { by: 'none', unavailable: !dsp && this.dspPending ? false : !this.pitchHoldAvailable(), latency: 0 };
+    return { by: 'none', unavailable: !dsp && this.graph?.dspPending ? false : !this.pitchHoldAvailable(), latency: 0 };
   }
 
   /**
@@ -546,26 +419,15 @@ export class AudioContextManager {
    * module loads, so the UI does not flash a fallback notice at startup).
    */
   pitchHoldAvailable(): boolean {
-    if (this.dspChain) return this.dspChain.canHoldPitch;
+    if (this.dsp) return this.dsp.canHoldPitch;
     if (isDspWasmDisabledByUrl()) return false;
     if (!this.context) return true;
-    return this.dspPending && isDspWasmSupported(this.context);
+    return (this.graph?.dspPending ?? false) && isDspWasmSupported(this.context);
   }
 
-  /**
-   * Resume a suspended or interrupted graph. No-op before a graph exists (does
-   * not create one). Never rejects: outside a user gesture the browser may refuse,
-   * and the gesture listener ({@link installLifecycle}) retries.
-   */
+  /** Resume a suspended or interrupted graph; never creates one, never rejects. */
   async resume(): Promise<void> {
-    this.cancelIdleSuspend();
-    const context = this.context;
-    if (!context || !isResumable(context.state)) return;
-    try {
-      await context.resume();
-    } catch (err) {
-      console.warn('[AudioContextManager] resume() refused; waiting for a user gesture', err);
-    }
+    return this.lifecycle.resume();
   }
 
   /**
@@ -574,20 +436,15 @@ export class AudioContextManager {
    * of after the awaited network probe, outside the gesture.
    */
   unlock(): void {
-    this.installLifecycle();
-    if (!this.context) this.initialize();
-    void this.resume();
+    this.lifecycle.unlock();
   }
 
   getState(): AudioGraphState {
-    return this.lastState;
+    return this.lifecycle.getState();
   }
 
   subscribeState(listener: (state: AudioGraphState) => void): () => void {
-    this.stateListeners.add(listener);
-    return () => {
-      this.stateListeners.delete(listener);
-    };
+    return this.lifecycle.subscribeState(listener);
   }
 
   /**
@@ -596,65 +453,19 @@ export class AudioContextManager {
    * playback stops rendering and releases the OS audio session.
    */
   setPlaybackActive(active: boolean): void {
-    this.playbackActive = active;
-    if (active) {
-      void this.resume();
-      return;
-    }
-    this.cancelIdleSuspend();
-    this.idleTimer = setTimeout(() => {
-      this.idleTimer = null;
-      const ctx = this.context;
-      if (this.playbackActive || !ctx || ctx.state !== 'running') return;
-      ctx.suspend().catch(() => { /* closed meanwhile */ });
-    }, this.idleSuspendMs);
+    this.lifecycle.setPlaybackActive(active);
   }
 
   isPlaybackActive(): boolean {
-    return this.playbackActive;
+    return this.lifecycle.isPlaybackActive();
   }
 
-  /**
-   * Install the page-level listeners once: gesture unlock (resume while playback
-   * is wanted), `visibilitychange` (resume on return), and
-   * `navigator.audioSession.type = 'playback'` (Safari: plays with the ringer
-   * switch off, ducks for calls like a media app). Safe to call repeatedly.
-   */
+  /** Page-level gesture / visibility listeners (once). */
   installLifecycle(): void {
-    if (this.lifecycleInstalled || typeof window === 'undefined') return;
-    this.lifecycleInstalled = true;
-    const session = (navigator as NavigatorWithAudioSession).audioSession;
-    if (session) {
-      try {
-        session.type = 'playback';
-      } catch {
-        /* read-only in this engine */
-      }
-    }
-    const onGesture = () => {
-      if (this.playbackActive && this.context && isResumable(this.context.state)) void this.resume();
-    };
-    for (const type of GESTURE_EVENTS) {
-      window.addEventListener(type, onGesture, { capture: true, passive: true });
-    }
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') onGesture();
-    });
-  }
-
-  private cancelIdleSuspend(): void {
-    if (this.idleTimer === null) return;
-    clearTimeout(this.idleTimer);
-    this.idleTimer = null;
+    this.lifecycle.install();
   }
 
   private watchContext(ctx: AudioContext): void {
-    ctx.addEventListener?.('statechange', () => {
-      if (ctx !== this.context) return;
-      this.publishState();
-      // An interruption ended (iOS returns to 'suspended') or the OS suspended us: retry.
-      if (this.playbackActive && isResumable(ctx.state)) void this.resume();
-    });
     // Chromium: the sink went away (device unplugged) — fall back to the system default.
     ctx.addEventListener?.('error', (event) => {
       if (ctx !== this.context) return;
@@ -664,28 +475,12 @@ export class AudioContextManager {
     ctx.addEventListener?.('sinkchange', () => {
       if (ctx === this.context) this.notifyGraphListeners();
     });
-    this.publishState();
-  }
-
-  private publishState(): void {
-    const state = (this.context?.state as AudioGraphState | undefined) ?? 'none';
-    if (state === this.lastState) return;
-    this.lastState = state;
-    for (const listener of this.stateListeners) {
-      try {
-        listener(state);
-      } catch (err) {
-        console.warn('[AudioContextManager] state listener threw', err);
-      }
-    }
+    this.lifecycle.watch(ctx);
   }
 
   setVolume(volume: number): void {
     this.volume = Math.max(0, Math.min(1, volume));
-    if (this.masterGain) {
-      this.masterGain.gain.value = this.volume;
-    }
-    this.dspChain?.setVolume(this.volume);
+    this.graph?.setVolume(this.volume);
   }
 
   getVolume(): number {
@@ -695,8 +490,7 @@ export class AudioContextManager {
   /** ReplayGain with pre-amp, linear (src/utils/replayGain.ts computes it). */
   setReplayGainLinear(linear: number): void {
     this.replayGainLinear = Math.max(0, linear);
-    if (this.replayGain) this.replayGain.gain.value = this.replayGainLinear;
-    this.dspChain?.setReplayGain(this.replayGainLinear, this.limiterEnabled);
+    this.graph?.setReplayGain(this.replayGainLinear, this.limiterEnabled);
   }
 
   getReplayGainLinear(): number {
@@ -706,14 +500,12 @@ export class AudioContextManager {
   /** The limiter after the EQ (true-peak in the worklet, DynamicsCompressorNode on the fallback). */
   setReplayGainLimiter(enabled: boolean): void {
     this.limiterEnabled = enabled;
-    this.limiter?.setEnabled(enabled);
-    this.dspChain?.setReplayGain(this.replayGainLinear, this.limiterEnabled);
+    this.graph?.setLimiter(enabled, this.replayGainLinear);
   }
 
   setEQGains(gains: number[]): void {
     this.eqGains = DEFAULT_EQ_BANDS.map((_, i) => gains[i] ?? 0);
-    this.eqChain?.setAllGains(this.eqGains);
-    this.dspChain?.setEQGains(this.eqGains);
+    this.graph?.setEQGains(this.eqGains);
   }
 
   /**
@@ -729,7 +521,7 @@ export class AudioContextManager {
     this.preservePitch = preservePitch;
     this.rateSource = source;
     const { playbackRate, preservePitch: hold } = this.dspSettings();
-    this.dspChain?.setPlaybackRate(playbackRate, hold);
+    this.dsp?.setPlaybackRate(playbackRate, hold);
   }
 
   getEQGains(): number[] {
@@ -753,85 +545,30 @@ export class AudioContextManager {
     this.watchContext(context);
     this.appliedLatencyHint = applied.latencyHint ?? this.policy.latencyHint;
     this.appliedRenderSizeHint = applied.renderSizeHint;
-    this.replayGain = this.context.createGain();
-    this.eqChain = new EQChain(this.context);
-    this.limiter = new LimiterNode(this.context);
-    this.masterGain = this.context.createGain();
-    this.analyser = this.context.createAnalyser();
-    applyAnalyserPolicy(this.analyser);
-    this.inputGain = this.context.createGain();
-
-    // Fallback order matches dsp_chain.h: ReplayGain -> EQ -> limiter -> volume.
-    this.inputGain.connect(this.replayGain);
-    this.replayGain.connect(this.eqChain.input);
-    this.eqChain.output.connect(this.limiter.input);
-    this.limiter.output.connect(this.masterGain);
-    this.masterGain.connect(this.analyser);
-    this.analyser.connect(this.context.destination);
-
-    this.applyStoredGraphState();
-    this.applyDestinationChannels();
+    const graph = this.createGraph(context);
+    this.graph = graph;
+    graph.applyDestinationChannels();
     if (options.sinkId !== undefined && applied.sinkId === undefined) {
       // Constructor relaxation dropped the sink (e.g. it was the rate that failed); retry live.
       void this.setSinkId(this.sinkId);
     }
-    this.dspAttach = this.attachDspChain(this.context);
-    return this.context;
+    graph.attach();
+    return context;
   }
 
-  /** Graph width for the DSP worklet: the destination's channel count, 2..DSP_MAX_CHANNELS. */
-  private dspChannelCount(ctx: AudioContext): number {
-    const count = destinationChannelCount(this.lastTrackChannels, ctx.destination.maxChannelCount) ?? 2;
-    return Math.max(2, Math.min(DSP_MAX_CHANNELS, count));
+  private createGraph(context: AudioContext): AudioGraph {
+    return new AudioGraph(context, {
+      settings: () => this.dspSettings(),
+      trackChannels: () => this.lastTrackChannels,
+      isLive: (graph) => this.graph === graph,
+      dspStatusChanged: () => this.rack.notify(),
+      dspCreated: (dsp) => this.rack.publishAnalysis(dsp),
+      dspAttached: (dsp) => this.rack.attached(dsp),
+    });
   }
 
-  /**
-   * Load the `dsp-chain` worklet and move the input off the fallback chain onto
-   * it. Never rejects: on failure the BiquadFilterNode / compressor graph stays.
-   */
-  private async attachDspChain(ctx: AudioContext): Promise<void> {
-    if (isDspWasmDisabledByUrl() || !isDspWasmSupported(ctx)) return;
-    const channels = this.dspChannelCount(ctx);
-    let dsp: DspChainNode;
-    this.dspPending = true;
-    this.notifyRack();
-    try {
-      dsp = await DspChainNode.create(ctx, channels, this.dspSettings());
-      this.dspError = null;
-    } catch (err) {
-      console.warn('[AudioContextManager] DSP WASM unavailable; using Web Audio EQ / ReplayGain (speed is varispeed)', err);
-      this.dspError = err instanceof Error ? err.message : String(err);
-      return;
-    } finally {
-      if (this.context === ctx) this.dspPending = false;
-      this.notifyRack();
-    }
-    if (this.context !== ctx || !this.inputGain || !this.analyser) {
-      dsp.disconnect();
-      return;
-    }
-    const previous = this.dspChain;
-    this.dspChain = dsp;
-    setAnalysisTap('dsp-chain', dsp.analysisRing);
-    // Settings may have changed while the module loaded; resend (cheap, idempotent).
-    const settings = this.dspSettings();
-    dsp.setReplayGain(settings.replayGainLinear, settings.limiter);
-    dsp.setVolume(settings.volume);
-    dsp.setEQGains(settings.eqGains);
-    dsp.setPlaybackRate(settings.playbackRate, settings.preservePitch);
-    if (settings.rack) dsp.setRack(settings.rack);
-    dsp.node.connect(this.analyser);
-    this.inputGain.disconnect();
-    this.inputGain.connect(dsp.node);
-    previous?.disconnect();
-    // A new worklet starts without an impulse response.
-    this.rackIrLoaded = null;
-    this.notifyRack();
-    void this.sendRackIr(dsp);
-    if (dsp.channels !== this.dspChannelCount(ctx)) {
-      // The track's channel count changed while loading; rebuild at the new width.
-      this.dspAttach = this.attachDspChain(ctx);
-    }
+  private get dsp(): DspChainNode | null {
+    return this.graph?.dsp ?? null;
   }
 
   private dspSettings(): DspChainSettings {
@@ -843,19 +580,8 @@ export class AudioContextManager {
       // An element that holds pitch itself reaches the chain at its own pitch.
       playbackRate: this.rateSource === 'element' ? 1 : this.sourceRate,
       preservePitch: this.preservePitch,
-      rack: this.rackWire,
+      rack: this.rack.getRack(),
     };
-  }
-
-  private async waitForDspAttach(): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      this.dspAttach,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, DSP_ATTACH_WAIT_MS);
-      }),
-    ]);
-    clearTimeout(timer);
   }
 
   /**
@@ -888,55 +614,16 @@ export class AudioContextManager {
     return typeof ctx.sinkId === 'string' ? ctx.sinkId : '';
   }
 
-  /** Match destination channels to the track (≥ stereo, ≤ device max). */
-  private applyDestinationChannels(): void {
-    const ctx = this.context;
-    if (!ctx) return;
-    const destination = ctx.destination;
-    const count = destinationChannelCount(this.lastTrackChannels, destination.maxChannelCount);
-    if (count !== undefined) this.limiter?.setChannelCount(count);
-    if (count !== undefined && destination.channelCount !== count) {
-      try {
-        destination.channelCount = count;
-        destination.channelCountMode = 'explicit';
-        destination.channelInterpretation = 'speakers';
-      } catch (err) {
-        console.warn('[AudioContextManager] destination.channelCount rejected', { count, err });
-      }
-    }
-    // An attached DSP worklet has a fixed width; rebuild it when the track's differs.
-    if (this.dspChain && this.dspChain.channels !== this.dspChannelCount(ctx)) {
-      this.dspAttach = this.attachDspChain(ctx);
-    }
-  }
-
-  private applyStoredGraphState(): void {
-    if (this.masterGain) this.masterGain.gain.value = this.volume;
-    if (this.replayGain) this.replayGain.gain.value = this.replayGainLinear;
-    this.limiter?.setEnabled(this.limiterEnabled);
-    if (this.eqChain) this.eqChain.setAllGains(this.eqGains);
-  }
-
   private async recreateGraph(sampleRate: number | undefined): Promise<AudioContext> {
     const previous = this.context;
-    this.replayGain?.disconnect();
-    this.eqChain?.disconnect();
-    this.limiter?.disconnect();
-    this.dspChain?.disconnect();
-    this.dspChain = null;
-    this.rackIrLoaded = null;
-    setAnalysisTap('dsp-chain', null);
-    this.inputGain = null;
+    this.graph?.disconnect();
+    this.rack.detached();
+    this.graph = null;
     this.context = null;
-    this.replayGain = null;
-    this.masterGain = null;
-    this.eqChain = null;
-    this.limiter = null;
-    this.analyser = null;
 
     const next = this.buildGraph(sampleRate);
     this.graphGeneration += 1;
-    if (!this.playbackActive) this.setPlaybackActive(false); // re-arm the idle suspend for the new context
+    if (!this.isPlaybackActive()) this.setPlaybackActive(false); // re-arm the idle suspend for the new context
     if (previous && previous.state !== 'closed') {
       try {
         await previous.close();
@@ -945,7 +632,7 @@ export class AudioContextManager {
       }
     }
     this.notifyGraphListeners();
-    this.notifyRack();
+    this.rack.notify();
     return next;
   }
 
@@ -958,10 +645,6 @@ export class AudioContextManager {
       }
     }
   }
-}
-
-function isResumable(state: AudioContextState | 'interrupted'): boolean {
-  return state === 'suspended' || state === 'interrupted';
 }
 
 function isSilentSink(sinkId: unknown): boolean {

@@ -123,10 +123,34 @@ struct DspConvolver {
 };
 
 /** Taps per channel the convolver holds for `channels` processor channels. */
-inline int dsp_conv_max_frames(int channels) {
+constexpr int dsp_conv_max_frames(int channels) {
     channels = std::max(1, std::min(channels, DSP_MAX_CHANNELS));
     return (DSP_CONV_MAX_CHANNEL_TAPS / channels / DSP_CONV_BLOCK) * DSP_CONV_BLOCK;
 }
+
+/** Floats dsp_conv_configure allocates for `channels`, in one block. */
+constexpr size_t dsp_conv_heap_floats(int channels) {
+    const size_t maxPartitions = (size_t)dsp_conv_max_frames(channels) / DSP_CONV_BLOCK;
+    const size_t slotFloats = (size_t)channels * maxPartitions * DSP_CONV_SPECTRUM;
+    return 3 * slotFloats                                    // 2 slots + FDL
+           + (size_t)channels * maxPartitions * DSP_CONV_BLOCK // staging
+           + 3 * (size_t)channels * DSP_CONV_BLOCK;          // in / prev / out blocks
+}
+
+/** The FFT's tables, on top of that block (the rack golden measures under 7 KiB). */
+constexpr size_t DSP_CONV_FFT_HEAP_BYTES = 8 * 1024;
+
+/** The most dsp_conv_configure allocates, over every channel count. */
+constexpr size_t dsp_conv_peak_heap_bytes() {
+    size_t peak = 0;
+    for (int channels = 1; channels <= DSP_MAX_CHANNELS; ++channels) {
+        const size_t bytes = dsp_conv_heap_floats(channels) * sizeof(float);
+        if (bytes > peak) peak = bytes;
+    }
+    return peak + DSP_CONV_FFT_HEAP_BYTES;
+}
+static_assert(dsp_conv_peak_heap_bytes() <= DSP_CONV_HEAP_BUDGET,
+              "DSP_CONV_MAX_CHANNEL_TAPS needs more heap than DSP_CONV_HEAP_BUDGET");
 
 inline void dsp_conv_clear_history(DspConvolver& c) {
     if (c.channels <= 0) return;
@@ -147,9 +171,7 @@ inline int dsp_conv_configure(DspConvolver& c, int channels, int sampleRate) {
     channels = std::max(1, std::min(channels, DSP_MAX_CHANNELS));
     const int maxPartitions = dsp_conv_max_frames(channels) / DSP_CONV_BLOCK;
     const size_t slotFloats = (size_t)channels * maxPartitions * DSP_CONV_SPECTRUM;
-    const size_t floats = 3 * slotFloats                                   // 2 slots + FDL
-                          + (size_t)channels * maxPartitions * DSP_CONV_BLOCK // staging
-                          + 3 * (size_t)channels * DSP_CONV_BLOCK;          // in / prev / out blocks
+    const size_t floats = dsp_conv_heap_floats(channels);
     if (c.channels != channels || c.heap.size() != floats) c.heap.assign(floats, 0.0f);
     if (!c.fft) c.fft.reset(new DspConvFft(DSP_CONV_FFT));
     float* p = c.heap.data();

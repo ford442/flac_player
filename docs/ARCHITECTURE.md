@@ -146,7 +146,7 @@ Loads take an `AbortSignal`: choosing another track hangs up the old download.
 Backend factory: `src/audio/createAudioBackend.ts` (dynamic `import()` — each output loads lazily). Saved
 pre-#294 modes (`streaming`, `web-audio`, `worklet`, `sdl`) migrate to `engine`.
 
-Shared lifecycle guards (destroyed checks, volume/ReplayGain, state callbacks) live in `src/audio/backends/BaseAudioBackend.ts`. Playback lifecycle, load tokens, queue advance and the clock are owned by `src/player/PlaybackEngine.ts` (plain TS), which writes a zustand store (`src/player/playerStore.ts`). Views read it through selectors (`src/player/selectors.ts`); only the scrubber, time readouts and the Media Session bridge subscribe to the 4 Hz clock. `Player.tsx` wires settings, rooms and persistence and lays out the views.
+Shared lifecycle guards (destroyed checks, volume/ReplayGain, state callbacks) live in `src/audio/backends/BaseAudioBackend.ts`. Playback lifecycle and the clock are owned by `src/player/PlaybackEngine.ts` (plain TS), with load tokens in `loadPipeline.ts`, queue advance in `queueCursor.ts` and output-mode / room switching in `outputSwitch.ts`. It writes a zustand store (`src/player/playerStore.ts`). Views read it through selectors (`src/player/selectors.ts`); only the scrubber, time readouts and the Media Session bridge subscribe to the 4 Hz clock. `Player.tsx` wires settings, rooms and persistence and lays out the views.
 
 See [AUDIO_BACKENDS.md](./AUDIO_BACKENDS.md) for selection guidance.
 
@@ -218,7 +218,7 @@ In-app ProjectMHost OR postMessage / BroadcastChannel('projectm-audio')
 
 ### AudioContextManager (`src/audio/AudioContextManager.ts`)
 
-- Single shared `AudioContext`
+- Single shared `AudioContext`; the manager constructs it and fronts `contextLifecycle.ts` (unlock / resume / idle suspend), `audioGraph.ts` (nodes) and `rackTap.ts` (rack, analysis ring)
 - Speaker DSP (ReplayGain + pre-amp → pitch hold → 5-band EQ → rack → true-peak limiter → volume) in the `dsp-chain` AudioWorklet: `src/engine/dsp_chain.h` (+ `dsp_limiter.h`, `dsp_stretch.h`, the rack's `dsp_graph.h`: parametric EQ, crossfeed, convolver) compiled to `public/dsp-chain.wasm`; a `GainNode` / `EQChain.ts` / `LimiterNode.ts` are the fallback (see `docs/AUDIO_BACKENDS.md` → Speaker-path DSP)
 - Analyser policy (`fftSize`, smoothing, dB range) set explicitly from `analyserPolicy.ts`
 - Application-lifetime device: backends connect/disconnect sources and never `suspend()` it

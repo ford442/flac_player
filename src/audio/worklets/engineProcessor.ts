@@ -18,7 +18,7 @@ import {
   type MainToProcessor,
   type ProcessorToMain,
   type WorkerToProcessor,
-} from '../engine/engineMessages';
+} from '../engine/engineProtocol';
 import { PortRingReader, SharedRingReader, type RingReader } from '../engine/engineRing';
 import {
   MIX_EV_BOUNDARY,
@@ -135,35 +135,46 @@ class EngineProcessor extends AudioWorkletProcessor {
         this.tap = msg.enabled ? new Float32Array(TAP_BLOCK_FRAMES * this.width) : null;
         this.tapFill = 0;
         break;
+      default:
+        return msg satisfies never;
     }
     this.reconcile();
   }
 
   private onWorker(msg: WorkerToProcessor): void {
-    if (msg.type === 'attach') {
-      const slot = this.decks[msg.deck];
-      if (!slot) return;
-      // A new track in this deck: whatever the mixer held there is gone.
-      if (this.current?.deck === msg.deck && this.current.gen !== msg.gen) {
-        this.wasm?.mixer_stop();
-        this.current = null;
-        this.queued = null;
+    switch (msg.type) {
+      case 'attach': {
+        const slot = this.decks[msg.deck];
+        if (!slot) return;
+        // A new track in this deck: whatever the mixer held there is gone.
+        if (this.current?.deck === msg.deck && this.current.gen !== msg.gen) {
+          this.wasm?.mixer_stop();
+          this.current = null;
+          this.queued = null;
+        }
+        if (this.queued?.deck === msg.deck && this.queued.gen !== msg.gen) {
+          this.wasm?.mixer_unqueue();
+          this.queued = null;
+        }
+        slot.gen = msg.gen;
+        slot.channels = Math.max(1, Math.min(8, msg.channels | 0));
+        slot.live = false;
+        slot.reader = msg.sab
+          ? new SharedRingReader(msg.sab)
+          : new PortRingReader(msg.deck, msg.gen, slot.channels, (reply) => this.workerPort?.postMessage(reply));
+        this.wasm?.mixer_deck_reset(msg.deck, slot.channels, 0);
+        break;
       }
-      if (this.queued?.deck === msg.deck && this.queued.gen !== msg.gen) {
-        this.wasm?.mixer_unqueue();
-        this.queued = null;
+      case 'ring-chunk':
+      case 'ring-epoch':
+      case 'ring-end': {
+        const slot = this.decks[msg.deck];
+        if (slot?.reader instanceof PortRingReader && slot.gen === msg.gen) slot.reader.onMessage(msg);
+        break;
       }
-      slot.gen = msg.gen;
-      slot.channels = Math.max(1, Math.min(8, msg.channels | 0));
-      slot.live = false;
-      slot.reader = msg.sab
-        ? new SharedRingReader(msg.sab)
-        : new PortRingReader(msg.deck, msg.gen, slot.channels, (reply) => this.workerPort?.postMessage(reply));
-      this.wasm?.mixer_deck_reset(msg.deck, slot.channels, 0);
-      return;
+      default:
+        return msg satisfies never;
     }
-    const slot = this.decks[msg.deck];
-    if (slot?.reader instanceof PortRingReader && slot.gen === msg.gen) slot.reader.onMessage(msg);
   }
 
   /** Bring the mixer to what the main thread asked for, as far as the rings allow. */

@@ -43,7 +43,7 @@ import type {
   MainToWorker,
   WorkerToMain,
   WorkerToProcessor,
-} from '../audio/engine/engineMessages';
+} from '../audio/engine/engineProtocol';
 import { instantiateEngineWasm, type EngineWasmExports } from '../audio/engine/engineWasm';
 import { createCacheTee } from '../storage/trackCacheTee';
 import { STREAMING_THRESHOLD_BYTES } from '../utils/playbackPath';
@@ -584,6 +584,8 @@ self.onmessage = (e: MessageEvent<MainToWorker>) => {
       }
       break;
     }
+    default:
+      return msg satisfies never;
   }
 };
 

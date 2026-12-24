@@ -11,7 +11,7 @@
   },
   "include": [
     "src/audio/worklets/**/*",
-    "src/audio/engine/engineMessages.ts",
+    "src/audio/engine/engineProtocol.ts",
     "src/audio/engine/engineRing.ts",
     "src/audio/engine/engineWasm.ts",
     "src/audio/flacSeek.ts"

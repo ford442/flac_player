@@ -69,9 +69,13 @@ Queue transition mode is configured in **Settings → Queue transitions** (`flac
    └────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Files:** `src/audio/engine/EngineBackend.ts` (main thread), `src/workers/engineWorker.ts`,
+**Files:** `src/audio/engine/EngineBackend.ts` (main thread façade: load, transport, clock) over
+`engineInstance.ts` (creates worker and processor, handles their messages), `engineSources.ts` (probe
+and resolve a source), `deckBook.ts` (deck generations, ring epochs, playhead) and
+`preloadScheduler.ts` (gapless / crossfade preload); `src/workers/engineWorker.ts`,
 `src/audio/worklets/engineProcessor.ts`, `src/audio/engine/engineRing.ts` (ring layout, imported by
-both ends), `engineMessages.ts` (protocol), `engineWasm.ts` (typed exports),
+both ends), `engineProtocol.ts` (every message between the three; each receiver's `switch` ends in
+`satisfies never`), `engineWasm.ts` (typed exports),
 `src/engine/engine_mixer.h` and `src/engine/dsp_sinc.h` (compiled into `public/dsp-chain.wasm`).
 
 **The main thread is not in the data path.** The worker writes a deck's ring and the processor
@@ -336,6 +340,10 @@ Flat EQ, unity ReplayGain and volume with the limiter off are a bit-exact pass-t
 - `DSP_MAX_CHANNELS = 8`. The worklet follows the destination width, so a 5.1 file on a stereo device is folded down by Web Audio's `'speakers'` mix before the DSP; there is no surround / HRTF Settings UI yet. On a surround device the fallback chain keeps full width too: its limiter is out of the chain while off, and while on it runs one `DynamicsCompressorNode` per channel pair (the node is clamped to 2 channels), split and merged around them (`LimiterNode.ts`). `tests/browser/multichannel.test.ts` plays 5.1 / 7.1 through the engine on both DSP engines.
 
 ## AudioContext lifecycle and output (`AudioContextManager`)
+
+`AudioContextManager` constructs the context and is the public API; lifecycle is in
+`src/audio/contextLifecycle.ts`, the node graph (dsp-chain or Web Audio fallback) in `audioGraph.ts`,
+the rack and analysis taps in `rackTap.ts`.
 
 - **One context, created in the gesture.** The engine calls `unlock()` synchronously from user play commands (play, track click, next / previous), before any network await, so the context is created and resumed inside the gesture (WebKit otherwise starts it `suspended`). `ensureForTrack({ sampleRate, channels })` then reuses it. Volume / EQ / ReplayGain / sink setters, `getAnalyser()` (returns `null` before a graph) and `resume()` never open a graph. No throwaway context is ever opened to test a rate: `isSampleRateAccepted()` asks `AudioContext.isSampleRateSupported` where it exists, and the constructor relaxation below catches the rest.
 - **State machine.** `getState()` / `subscribeState()` report `none | running | suspended | interrupted | closed` from the context's `statechange`. `resume()` handles both `suspended` and WebKit's `interrupted` (a call or Siri took the session) and never rejects. The engine reports `setPlaybackActive(status is playing or loading)`. While playback is wanted, a suspended or interrupted context is resumed on `statechange`, on the next `pointerdown` / `pointerup` / `keydown` / `touchend` (installed once, capture + passive), and when the page becomes visible. `navigator.audioSession.type = 'playback'` is set where Safari's Audio Session API exists.

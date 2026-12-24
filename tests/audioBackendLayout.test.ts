@@ -45,7 +45,7 @@ describe('audio backend package layout (#294)', () => {
   });
 
   it('bundles the processor and the worker through literal new URL(…) imports', () => {
-    const backend = read('src/audio/engine/EngineBackend.ts');
+    const backend = read('src/audio/engine/engineInstance.ts');
     // The chunk name is what webpack.config.js keeps out of splitChunks (a worklet scope has no importScripts).
     expect(backend).toMatch(/audioWorklet\.addModule\(\/\* webpackChunkName: "engine-processor" \*\/ new URL\('\.\.\/worklets\/engineProcessor\.ts', import\.meta\.url\)\)/);
     expect(read('webpack.config.js')).toMatch(/chunk\.name !== 'engine-processor'/);

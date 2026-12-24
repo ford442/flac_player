@@ -1,5 +1,5 @@
-// Messages of the buffered engine (#294): EngineBackend (main thread), the engine
-// worker (src/workers/engineWorker.ts) and the engine processor
+// The message protocol of the buffered engine (#294): EngineBackend (main thread), the
+// engine worker (src/workers/engineWorker.ts) and the engine processor
 // (src/audio/worklets/engineProcessor.ts). Two decks, 0 and 1; every load of a deck
 // is a new `gen`, and a message for an older gen is dropped.
 //
@@ -7,6 +7,10 @@
 //   main ──start/queue/play/rate──────────────────────────────► processor
 //   main ◄──opened/error/cached/needNative── worker
 //   main ◄──ready/pos/started/transition/ended/underrun──────── processor
+//
+// Every receiver switches on `type` and ends with `default: … satisfies never`, so a
+// new message does not typecheck until each end that gets it has a case for it.
+// (The frames between worker and processor without isolation: engineRing.ts.)
 
 import type { FlacStreamHeader } from '../flacSeek';
 import type { PortRingMessage, RingConsumedMessage } from './engineRing';
