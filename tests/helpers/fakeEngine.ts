@@ -68,6 +68,7 @@ export class FakeBackend implements AudioBackend {
   });
   preload = vi.fn();
   clearPreload = vi.fn();
+  setTransitionBeats = vi.fn();
   play = vi.fn(async () => { this.state = { ...this.state, isPlaying: true }; this.emit(); });
   pause = vi.fn(() => { this.state = { ...this.state, isPlaying: false }; this.emit(); });
   stop = vi.fn(() => { this.state = { ...this.state, isPlaying: false, currentTime: 0 }; this.emit(); });
@@ -81,7 +82,7 @@ export class FakeBackend implements AudioBackend {
 
   constructor(readonly mode: string) {
     this.capabilities = mode === 'native'
-      ? { ...DEFAULT_AUDIO_BACKEND_CAPABILITIES, localFiles: false, crossfade: false }
+      ? { ...DEFAULT_AUDIO_BACKEND_CAPABILITIES, localFiles: false, crossfade: false, beatSync: false }
       : DEFAULT_AUDIO_BACKEND_CAPABILITIES;
     FakeBackend.created.push(this);
   }
@@ -131,6 +132,7 @@ export function makeEngine(overrides: Partial<EngineDeps> = {}) {
       return track.file;
     },
     readSavedPosition: () => null,
+    readBeatGrid: async () => null,
     attachVisualizerFeed: () => () => {},
     onTrackChange: () => {},
     now: () => now,

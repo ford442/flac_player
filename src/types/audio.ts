@@ -1,3 +1,4 @@
+import type { BeatGrid } from '../analysis/musical';
 import type { PlaybackPathInfo } from '../utils/playbackPath';
 import type { GaplessSettings, TrackTransitionEvent } from './gapless';
 
@@ -61,6 +62,8 @@ export interface AudioBackendCapabilities {
   pitchHold: boolean;
   gapless: boolean;
   crossfade: boolean;
+  /** Transitions can match tempo and bars; without it `beat-sync` is a crossfade. */
+  beatSync: boolean;
   /** Output device selection (AudioContext.setSinkId). */
   sinkId: boolean;
   /** Local files (`blob` / `bytes` sources) play here. */
@@ -75,6 +78,7 @@ export const DEFAULT_AUDIO_BACKEND_CAPABILITIES: AudioBackendCapabilities = {
   pitchHold: true,
   gapless: true,
   crossfade: true,
+  beatSync: true,
   sinkId: false,
   localFiles: true,
 };
@@ -126,6 +130,12 @@ export interface PreloadOptions {
   signal?: AbortSignal;
 }
 
+/** The beat grids around a transition: the playing track's and its successor's. */
+export interface TransitionBeats {
+  current: BeatGrid | null;
+  next: BeatGrid | null;
+}
+
 /** The one contract of both outputs; PlaybackEngine never branches on the mode. */
 export interface AudioBackend {
   initialize(): Promise<void>;
@@ -134,6 +144,11 @@ export interface AudioBackend {
   /** Get the successor ready so it follows without a gap (or crossfades in). */
   preload(request: PreloadRequest, options?: PreloadOptions): void;
   clearPreload(): void;
+  /**
+   * The grids to mix the preloaded `key` in by, once they are known (`beat-sync` mode); they
+   * may change while it waits. Outputs without beat sync ignore them.
+   */
+  setTransitionBeats(key: string, beats: TransitionBeats): void;
   setGaplessSettings(settings: GaplessSettings): void;
   play(): void | Promise<void>;
   pause(): void;

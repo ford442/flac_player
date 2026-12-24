@@ -8,6 +8,7 @@ import type { LocalPlaylist } from '../types/playlist';
 import type { TrackSource } from '../types/track';
 import type { AnalysisLevel, AnalysisSpecs, AnalysisTags } from '../analysis/protocol';
 import type { LoudnessHistogram, LoudnessSummary } from '../analysis/loudness';
+import type { MusicalFeatures } from '../analysis/musical';
 import type { ReplayGainTags } from '../utils/replayGain';
 
 export const CATALOG_DB_NAME = 'flac_player';
@@ -65,10 +66,11 @@ export interface CatalogArtwork {
 /**
  * What the track analysis (src/analysis/) learned about one file. Its own table, so a
  * remote sync, which rewrites `tracks` rows, never overwrites it; the library view
- * merges it into the rows (catalog/trackAnalysis.ts). Valid while `version` is
- * ANALYZER_VERSION and `signature` matches the file (`analysisSignature`).
+ * merges it into the rows (catalog/trackAnalysis.ts). Used while `version` is at least
+ * ANALYZER_USABLE_VERSION and `signature` matches the file (`analysisSignature`).
+ * Tempo, beat grid and key (`bpm`, `beatGrid`, `key`, `camelot`) come from the full pass.
  */
-export interface CatalogAnalysis {
+export interface CatalogAnalysis extends MusicalFeatures {
   source: TrackSource;
   sourceId: string;
   version: number;
@@ -97,6 +99,17 @@ export interface CatalogAnalysisData {
   waveform?: Int8Array;
   /** Gating-block histogram for album loudness. */
   histogram?: LoudnessHistogram;
+  /** Tracked beats, seconds (the constant grid is `CatalogAnalysis.beatGrid`). */
+  beats?: Float32Array;
+}
+
+/** What the listener set for a track on this device; never sent to the host. */
+export interface CatalogTrackOverride {
+  source: TrackSource;
+  sourceId: string;
+  /** Tapped tempo, beats per minute (analysis/musical.ts `effectiveTempo`). */
+  bpm?: number;
+  updatedAt: number;
 }
 
 export interface CatalogSource {
@@ -160,6 +173,7 @@ export class CatalogDb extends Dexie {
   analysisData!: Table<CatalogAnalysisData, [string, string]>;
   rackPresets!: Table<CatalogRackPreset, string>;
   impulseResponses!: Table<CatalogImpulseResponse, string>;
+  trackOverrides!: Table<CatalogTrackOverride, [string, string]>;
 
   /** The IndexedDB factory this catalog opens on (legacy imports read other databases from it). */
   readonly factory: IDBFactory | undefined;
@@ -188,6 +202,10 @@ export class CatalogDb extends Dexie {
     this.version(3).stores({
       rackPresets: 'id, name, updatedAt',
       impulseResponses: 'id, name, createdAt',
+    });
+    // Tap-tempo overrides: neither a sync nor a new analysis touches them.
+    this.version(4).stores({
+      trackOverrides: '[source+sourceId]',
     });
   }
 }

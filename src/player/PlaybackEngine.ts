@@ -17,6 +17,7 @@
 // backend, output and listening-room switching).
 
 import type { AudioBackend, AudioBackendCapabilities, AudioOutputMode, AudioPlaybackState, DecodedPcmView, SyncClock } from '../types/audio';
+import type { BeatGrid } from '../analysis/musical';
 import type { PlaylistTrack } from '../types/library';
 import type { RepeatMode } from '../storage/queueStorage';
 import { isGaplessActive, type GaplessSettings, type TrackTransitionEvent } from '../types/gapless';
@@ -102,6 +103,8 @@ export interface EngineDeps {
   /** The `File` behind a `local` track: a dropped file, or one reopened from a granted folder (#284). */
   resolveLocalFile(track: PlaylistTrack): Promise<File>;
   readSavedPosition(trackId: string): number | null;
+  /** The track's measured beat grid (with a tapped tempo applied), when the catalog has one. */
+  readBeatGrid(track: PlaylistTrack): Promise<BeatGrid | null>;
   /** projectM PCM feed (reads the post-DSP analysis ring); returns its detach function. */
   attachVisualizerFeed(): () => void;
   onTrackChange(): void;
@@ -134,7 +137,7 @@ function isAudible(status: TransportStatus): boolean {
 }
 
 function sameGapless(a: GaplessSettings, b: GaplessSettings): boolean {
-  return a.mode === b.mode && a.crossfadeMs === b.crossfadeMs;
+  return a.mode === b.mode && a.crossfadeMs === b.crossfadeMs && a.beatSyncBars === b.beatSyncBars;
 }
 
 function sameReplayGain(a: ReplayGainSettings, b: ReplayGainSettings): boolean {
@@ -172,6 +175,7 @@ export class PlaybackEngine {
   private rate = 1;
 
   private audio: EngineAudioSettings = DEFAULT_ENGINE_AUDIO;
+  private requestBeatGrid: ((track: PlaylistTrack) => void) | null = null;
   private restoreVolume = 1;
 
   private attachments = 0;
@@ -694,6 +698,21 @@ export class PlaybackEngine {
       || this.output.syncMode === 'guest'
       || !hasLoadedTrack(status);
     this.cursor.preloadNext(backend, blocked);
+    if (!blocked) this.refreshBeats();
+  }
+
+  /** (Re)read the beat grids around the next transition: a new successor, or a tapped tempo. */
+  refreshBeats(): void {
+    const backend = this.backend;
+    if (!backend || this.audio.gapless.mode !== 'beat-sync') return;
+    void this.cursor.sendBeats(backend, this.store.getState().transport.currentTrack)
+      .then((missing) => { if (missing) this.requestBeatGrid?.(missing); });
+  }
+
+  /** Who measures a successor that has no beat grid (the track analysis, once it runs). */
+  setBeatGridRequester(request: ((track: PlaylistTrack) => void) | null): void {
+    this.requestBeatGrid = request;
+    if (request) this.refreshBeats();
   }
 
   /** Apply catalog edits (rating, tags…) to the loaded track and its queue entries. */
@@ -809,6 +828,11 @@ export class PlaybackEngine {
 
   getCapabilities(): AudioBackendCapabilities {
     return this.store.getState().transport.capabilities;
+  }
+
+  /** Speed the listener hears now (the user's setting, or a room's nudge). */
+  getPlaybackRate(): number {
+    return this.rate;
   }
 
   /** Backend state for code that needs the raw numbers (listening rooms). */

@@ -2,7 +2,7 @@ import React, { useMemo } from 'react';
 import { hasReplayGainMetadata } from '../../utils/replayGain';
 import { StarRating } from '../StarRating';
 import { OfflineBadge } from '../OfflineCache';
-import { formatDuration, formatReplayGainBadge, placeholderBars, trackItemLabel } from './trackFormat';
+import { formatDuration, formatReplayGainBadge, formatTempoKey, placeholderBars, trackItemLabel } from './trackFormat';
 import type { TrackItemProps } from './trackItem';
 import { isLibraryTrack } from '../../types/track';
 
@@ -132,6 +132,10 @@ export const TrackCard: React.FC<TrackItemProps> = ({
             {formatDuration(track.duration)}
           </span>
         </div>
+
+        {(track.bpm || track.camelot) && (
+          <p className="mt-1 text-xs font-mono text-gray-400 truncate">{formatTempoKey(track)}</p>
+        )}
 
         {track.tags && track.tags.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-1">

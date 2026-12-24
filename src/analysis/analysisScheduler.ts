@@ -7,6 +7,8 @@
 // stopped, and nothing is analysed twice while its file and ANALYZER_VERSION stay put.
 //
 // What gets analysed, in order:
+//   0. full pass for the track request() asked for (the next one, when beat sync needs
+//      its beat grid), downloaded if it has to be
 //   1. full pass, no network: local-folder tracks and tracks in the offline cache
 //   2. tags pass (ranged reads of the tag region) for every other library track
 //   3. full pass for library tracks that have been played
@@ -21,10 +23,11 @@ import { liveQuery, type Subscription } from 'dexie';
 import { readState, writeState, type CatalogAnalysis, type CatalogDb, type CatalogTrack } from '../catalog/db';
 import { rebuildAggregates } from '../catalog/aggregates';
 import {
-  applyAnalysis, analysisSignature, catalogKeyOf, isCurrentAnalysis, keyString, needsAnalysis,
+  analysedLevel, applyAnalysis, analysisSignature, catalogKeyOf, keyString, needsAnalysis,
   refreshAlbumGains, rowAlbumId, writeAnalysisResults, type AnalysisWrite, type CatalogKey,
 } from '../catalog/trackAnalysis';
 import type { PlayerStore } from '../player/playerStore';
+import type { PlaylistTrack } from '../types/library';
 import type {
   AnalysisJob, AnalysisLevel, AnalysisPace, AnalysisSource, MainToWorker, WorkerToMain,
 } from './protocol';
@@ -48,6 +51,8 @@ export interface AnalysisSchedulerDeps {
   isOnline(): boolean;
   /** Engine underrun counter, when the engine output plays. */
   getUnderruns(): number | null;
+  /** Full-pass results were written to the catalog. */
+  onMeasured?(): void;
 }
 
 export type AnalysisState = 'starting' | 'running' | 'waiting' | 'idle' | 'paused' | 'unavailable' | 'stopped';
@@ -100,8 +105,13 @@ export interface AnalysisPlan {
 export function planAnalysis(
   rows: readonly CatalogTrack[],
   analyses: ReadonlyMap<string, CatalogAnalysis>,
-  opts: { cached: ReadonlySet<string>; fullLibrary: boolean; online: boolean; skip: ReadonlySet<string> },
+  opts: {
+    cached: ReadonlySet<string>; fullLibrary: boolean; online: boolean; skip: ReadonlySet<string>;
+    /** Key of the track somebody waits for: a full pass before anything else. */
+    wanted?: string | null;
+  },
 ): AnalysisPlan {
+  const wantedFull: PlannedJob[] = [];
   const offlineFull: PlannedJob[] = [];
   const tags: PlannedJob[] = [];
   const played: PlannedJob[] = [];
@@ -114,14 +124,18 @@ export function planAnalysis(
     total++;
     const k = keyString(row.source, row.sourceId);
     const a = analyses.get(k);
-    if (isCurrentAnalysis(row, a)) {
-      if (a.level === 'full') { measured++; tagged++; } else if (a.level === 'tags') tagged++;
-    }
+    const level = analysedLevel(row, a);
+    if (level) tagged++;
+    if (level === 'full') measured++;
     if (opts.skip.has(k)) continue;
     const key: CatalogKey = [row.source, row.sourceId];
     const local = row.source === 'local';
     const cached = !local && opts.cached.has(row.url);
     const wasPlayed = (row.play_count ?? 0) > 0 || !!row.last_played;
+    if (k === opts.wanted && (local || cached || opts.online) && needsAnalysis(row, a, 'full')) {
+      wantedFull.push({ key, row, level: 'full' });
+      continue;
+    }
     if (local || cached) {
       if (needsAnalysis(row, a, 'full')) offlineFull.push({ key, row, level: 'full' });
       continue;
@@ -136,7 +150,7 @@ export function planAnalysis(
   played.sort((x, y) => (y.row.last_played ?? '').localeCompare(x.row.last_played ?? ''));
   // The whole-library pass goes in catalog order (newest first, like the default sort).
   rest.sort((x, y) => y.row.addedAt - x.row.addedAt);
-  return { jobs: [...offlineFull, ...tags, ...played, ...rest], total, tagged, measured };
+  return { jobs: [...wantedFull, ...offlineFull, ...tags, ...played, ...rest], total, tagged, measured };
 }
 
 export class TrackAnalysisScheduler {
@@ -166,6 +180,7 @@ export class TrackAnalysisScheduler {
   private readonly listeners = new Set<(p: AnalysisProgress) => void>();
   private unsubscribers: (() => void)[] = [];
   private currentKey: string | null = null;
+  private wanted: string | null = null;
 
   constructor(private readonly deps: AnalysisSchedulerDeps) {}
 
@@ -238,6 +253,15 @@ export class TrackAnalysisScheduler {
     await this.saveSettings({ ...this.settings, paused });
     this.updatePace();
     this.wake();
+  }
+
+  /** Measure `track` next (once: asking again for the same one changes nothing). */
+  request(track: PlaylistTrack): void {
+    const key = catalogKeyOf(track);
+    const wanted = key && keyString(...key);
+    if (!wanted || wanted === this.wanted) return;
+    this.wanted = wanted;
+    this.markDirty();
   }
 
   /** Plan again at the next chance (new rows, a played track, a changed setting). */
@@ -364,6 +388,7 @@ export class TrackAnalysisScheduler {
       fullLibrary: this.settings.fullLibrary,
       online: this.deps.isOnline(),
       skip,
+      wanted: this.wanted,
     });
     this.jobs = plan.jobs;
     this.plannedAt = Date.now();
@@ -423,7 +448,9 @@ export class TrackAnalysisScheduler {
         await this.analyse(job, source);
         this.checkUnderruns();
         this.publish({ pending: this.jobs.length });
-        if (this.buffer.length >= FLUSH_COUNT || Date.now() - this.bufferSince >= FLUSH_MS) await this.flush();
+        // Whoever asked for it is waiting; the rest is written in batches.
+        const awaited = keyString(...job.key) === this.wanted;
+        if (awaited || this.buffer.length >= FLUSH_COUNT || Date.now() - this.bufferSince >= FLUSH_MS) await this.flush();
       }
     } catch (err) {
       console.warn('[trackAnalysis] stopped', err);
@@ -464,6 +491,7 @@ export class TrackAnalysisScheduler {
     const { db } = this.deps;
     try {
       await writeAnalysisResults(db, writes);
+      if (writes.some((w) => w.output?.level === 'full')) this.deps.onMeasured?.();
       // Albums whose tracks gained a full analysis (or new album tags) may now have a gain.
       const keys = writes.map((w) => w.key);
       const [rows, analyses] = await Promise.all([db.tracks.bulkGet(keys), db.analysis.bulkGet(keys)]);

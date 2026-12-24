@@ -1,3 +1,4 @@
+import { formatBpm } from '../../analysis/musical';
 import type { PlaylistTrack } from '../../types/library';
 import { isLibraryTrack } from '../../types/track';
 
@@ -19,6 +20,11 @@ export const formatReplayGainBadge = (track: PlaylistTrack) => {
   const sign = db >= 0 ? '+' : '';
   return `${sign}${db.toFixed(1)} dB`;
 };
+
+/** `128 BPM · 8A Am`, as far as known; empty when nothing is. */
+export const formatTempoKey = (track: Pick<PlaylistTrack, 'bpm' | 'key' | 'camelot'>) =>
+  [track.bpm ? `${formatBpm(track.bpm)} BPM` : '', track.camelot ? `${track.camelot} ${track.key ?? ''}`.trim() : '']
+    .filter(Boolean).join(' · ');
 
 export const trackItemLabel = (track: PlaylistTrack) =>
   `${track.title || track.name} by ${track.author || 'Unknown'}. Space to queue and play, Enter to play now${isLibraryTrack(track) ? ', E to edit' : ''}`;

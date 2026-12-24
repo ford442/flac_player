@@ -1,9 +1,8 @@
 import { useMemo } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { getCatalogDb } from '../catalog/db';
-import { analysisSignature, catalogKeyOf } from '../catalog/trackAnalysis';
+import { analysisSignature, catalogKeyOf, isUsableVersion } from '../catalog/trackAnalysis';
 import type { PlaylistTrack } from '../types/library';
-import { ANALYZER_VERSION } from './protocol';
 import { waveformLevel } from './waveform';
 
 /**
@@ -21,7 +20,7 @@ export function useStoredWaveform(track: PlaylistTrack | null, minBins = 512): F
     try {
       const db = getCatalogDb();
       const [analysis, data] = await Promise.all([db.analysis.get(key), db.analysisData.get(key)]);
-      if (!analysis || analysis.version !== ANALYZER_VERSION || !data?.waveform) return null;
+      if (!analysis || !isUsableVersion(analysis) || !data?.waveform) return null;
       if (signature !== null && analysis.signature !== signature) return null;
       return data.waveform;
     } catch {

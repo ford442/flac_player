@@ -1,5 +1,5 @@
 // The full pass of the track analysis: compressed bytes in, one decode, and every
-// decoded chunk fed to the loudness meter (programMeter.ts) and the waveform
+// decoded chunk fed to the loudness, rhythm and key meter (programMeter.ts) and the waveform
 // collector (waveform.ts). Nothing keeps the PCM; memory stays flat whatever the
 // track length. FLAC decodes with @wasm-audio-decoders/flac (as the engine worker
 // does), WAVE with wavStream.ts; anything else has no full pass here.
@@ -8,6 +8,7 @@ import { FLACDecoder } from '@wasm-audio-decoders/flac';
 import { id3v2Length } from '../audio/flacSeek';
 import { abortError } from '../utils/abort';
 import type { LoudnessHistogram, LoudnessSummary } from './loudness';
+import type { MusicalFeatures } from './musical';
 import type { ProgramMeter } from './programMeter';
 import { quantizeWaveform, WaveformCollector } from './waveform';
 import { WavStreamDecoder } from './wavStream';
@@ -31,6 +32,10 @@ export interface MeasureResult {
   loudness: LoudnessSummary;
   histogram: LoudnessHistogram;
   waveform: Int8Array;
+  /** Tempo, beat grid and key, when the meter measures them. */
+  musical?: MusicalFeatures;
+  /** Tracked beats, seconds. */
+  beats?: Float32Array;
 }
 
 export interface MeasureOptions {
@@ -89,6 +94,7 @@ export async function decodeAndMeasure(bytes: AsyncIterable<Uint8Array>, options
 
   if (channels === 0) throw new Error('No audio decoded');
   const collector = waveform as WaveformCollector | null;
+  const measured = meter.features();
   return {
     format,
     sampleRate,
@@ -97,6 +103,8 @@ export async function decodeAndMeasure(bytes: AsyncIterable<Uint8Array>, options
     loudness: meter.summary(),
     histogram: meter.histogram(),
     waveform: quantizeWaveform(collector!.finish()),
+    ...(measured ? { musical: measured.features } : {}),
+    ...(measured?.beats ? { beats: measured.beats } : {}),
   };
 }
 

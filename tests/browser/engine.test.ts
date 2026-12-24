@@ -7,6 +7,7 @@
 // Both transports run: SharedArrayBuffer rings (the page is cross-origin isolated)
 // and transferred chunks over a MessagePort, the path a page without isolation takes.
 import { describe, expect, it } from 'vitest';
+import { planBeatSync } from '../../src/audio/engine/beatSync';
 import { firstDiscontinuity } from '../helpers/indexCodedPcm';
 import {
   UI_TOLERANCE_S,
@@ -116,6 +117,43 @@ for (const { label, sharedRing, transport } of TRANSPORTS) {
       });
     });
 
+    it('beat sync: the next track comes in on its bar at our tempo and is bit-exact again after the glide', async () => {
+      await withEngine({ rate: R44, sharedRing }, async ({ engine, tap }) => {
+        const events = endedEvents(engine);
+        const grid = (bpm: number, firstDownbeat: number) => ({
+          period: 60 / bpm, firstBeat: firstDownbeat, firstDownbeat, lastBeat: 39.9, confidence: 0.9, drift: false,
+        });
+        const a = grid(120, 0.25);
+        const b = grid(122, 0.1);
+        const plan = planBeatSync({ grid: a, duration: 40 }, { grid: b, duration: 40 }, 2, R44)!;
+        engine.setGaplessSettings({ mode: 'beat-sync', crossfadeMs: 500, beatSyncBars: 2 });
+        await engine.load({ url: seekUrl }, { key: 'a', startAt: 34, expectedDuration: 40 });
+        engine.preload({ source: { url: seekUrl }, key: 'b', duration: 40 });
+        engine.setTransitionBeats('b', { current: a, next: b });
+        await waitFor(() => !engine.getState().prebufferingNext, 8000, 'preloaded');
+        await engine.play();
+        await waitFor(() => events.length > 0, 10_000, 'beat fade');
+        expect(events[0]).toBe(true);
+        const after = (plan.fadeFrames + plan.glideFrames) / R44;
+        await waitFor(() => engine.getState().currentTime > after + 0.5, 12_000, 'past the glide');
+        // A alone, exact, up to the planned frame (read late: tap blocks trail the event).
+        const whole = played(tap);
+        expect(whole[0]).toBe(34 * R44);
+        const aEnd = firstDiscontinuity(whole);
+        expect(Math.abs(34 * R44 + aEnd - Math.ceil(plan.startAt))).toBeLessThanOrEqual(2);
+        const from = aEnd + plan.fadeFrames + plan.glideFrames + 2;
+        const exact = whole.slice(from);
+        expect(exact.length).toBeGreaterThan(R44 / 4);
+        expect(firstDiscontinuity(exact)).toBe(-1);
+        // B read `rate` frames per output frame through the fade, half the bend over the glide.
+        const read = plan.rate * plan.fadeFrames + plan.glideFrames * (1 + (plan.rate - 1) / 2) + 2;
+        expect(Math.abs(exact[0]! - read)).toBeLessThanOrEqual(3);
+        const audible = tap.lastExact()! / R44;
+        expect(Math.abs(audible - engine.getState().currentTime)).toBeLessThan(UI_TOLERANCE_S);
+        expect(engine.getEngineStats().underruns).toBe(0);
+      });
+    });
+
     it('stays fed while the main thread is blocked for 2 s', async () => {
       await withEngine({ rate: R44, sharedRing }, async ({ engine, tap }) => {
         await engine.load({ url: seekUrl });
@@ -188,6 +226,32 @@ describe('engine', () => {
       expect(firstDiscontinuity(run.slice(bStart))).toBe(-1);
     });
   });
+
+  it('a beat fade longer than the ring keeps reading the outgoing track; a seek inside it frees the deck', async () => {
+    await withEngine({ rate: R44 }, async ({ engine }) => {
+      const events = endedEvents(engine);
+      const grid = { period: 60 / 110, firstBeat: 0, firstDownbeat: 0, lastBeat: 39.6, confidence: 0.9, drift: false };
+      engine.setGaplessSettings({ mode: 'beat-sync', crossfadeMs: 500, beatSyncBars: 8 }); // 17.5 s, the ring holds 16
+      engine.setPlaybackRate(4, false);
+      await engine.load({ url: seekUrl }, { key: 'a', startAt: 20, expectedDuration: 40 });
+      engine.preload({ source: { url: seekUrl }, key: 'b', duration: 40 });
+      engine.setTransitionBeats('b', { current: grid, next: grid });
+      await engine.play();
+      await waitFor(() => events.length > 0, 10_000, 'beat fade');
+      await waitFor(() => engine.getState().currentTime > 18.5, 12_000, 'past the fade');
+      expect(engine.getEngineStats().underruns).toBe(0);
+
+      engine.preload({ source: { url: seekUrl }, key: 'c', duration: 40 });
+      engine.setTransitionBeats('c', { current: grid, next: grid });
+      await waitFor(() => events.length > 1, 12_000, 'the next beat fade');
+      engine.preload({ source: { url: gaplessA }, key: 'd', duration: 3 });
+      await sleep(200);
+      expect(engine.getState().prebufferingNext).toBe(true); // both decks are playing
+      engine.seek(5);
+      await waitFor(() => !engine.getState().prebufferingNext, 5000, 'a free deck after the seek');
+      expect(engine.getState().currentTime).toBeLessThan(12);
+    });
+  }, 45_000);
 
   it('plays 96 kHz bit-exact in a 96 kHz context', async () => {
     await withEngine({ rate: 96000 }, async ({ engine, tap }) => {

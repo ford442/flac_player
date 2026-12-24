@@ -38,7 +38,7 @@ flowchart TB
 
   subgraph Analysis["Track analysis (#295)"]
     Scheduler["analysis/ TrackAnalysisScheduler"]
-    AnalysisWorker["workers/trackAnalysisWorker.ts<br/>tags, artwork, EBU R128, waveform"]
+    AnalysisWorker["workers/trackAnalysisWorker.ts<br/>tags, artwork, EBU R128, waveform, tempo, key"]
   end
 
   subgraph FX["Shared audio graph"]
@@ -116,7 +116,7 @@ engine worker (workers/engineWorker.ts)
   other formats: fetch → decodeAudioData on the main thread → PCM to the worker → same path
     ↓ deck ring: SharedArrayBuffer + Atomics backpressure, or transferred chunks over a MessagePort
 engine processor (worklets/engineProcessor.ts)
-  two-deck mixer (engine_mixer.h, WASM): sample-exact gapless, equal-power crossfade,
+  two-deck mixer (engine_mixer.h, WASM): sample-exact gapless, equal-power crossfade, beat sync,
   channel map, windowed-sinc varispeed (1× bit-exact)
     ↓
 AudioContextManager → dsp-chain → analyser → destination
@@ -140,7 +140,7 @@ Loads take an `AbortSignal`: choosing another track hangs up the old download.
 
 | Mode | Module | Load model | Best for |
 |------|--------|------------|----------|
-| `engine` (default) | `audio/engine/EngineBackend.ts` | Worker: streaming GET / Blob reads → FLAC decode → sinc → deck ring → mixer worklet | Gapless, crossfade, varispeed, local files, any rate / channel count |
+| `engine` (default) | `audio/engine/EngineBackend.ts` | Worker: streaming GET / Blob reads → FLAC decode → sinc → deck ring → mixer worklet | Gapless, crossfade, beat sync, varispeed, local files, any rate / channel count |
 | `native` | `audio/backends/NativeStreamingBackend.ts` | URL → `<audio>` (range requests) | Listening rooms; browsers without AudioWorklet or module workers |
 
 Backend factory: `src/audio/createAudioBackend.ts` (dynamic `import()` — each output loads lazily). Saved
@@ -229,7 +229,7 @@ In-app ProjectMHost OR postMessage / BroadcastChannel('projectm-audio')
 
 Header-only C++ in the same `public/dsp-chain.wasm` as the speaker chain (one module, one compile of
 `dsp_chain.h`, one instance per role). The mixer works in source time (gapless joins, equal-power
-crossfade, channel map), then plays varispeed through the windowed sinc. The worker's converters are
+crossfade, beat sync: the incoming deck through its own sinc, channel map), then plays varispeed through the windowed sinc. The worker's converters are
 instances of the same module. Memory is fixed at 10 MiB; there is no SDL audio device, second context, or
 ScriptProcessor.
 
@@ -253,7 +253,7 @@ Broadcast SharedArrayBuffer tap of post-DSP PCM for analysis consumers: written 
 | `catalog/localScan.ts` + `workers/libraryScanWorker.ts` | Folder scan in a worker, incremental by (path, size, mtime); tags only, audio stays on disk |
 | `components/library/useWindowedRows.ts` | Windowing for the library grid and list (only rows near the viewport mount) |
 | `components/OfflineCache.tsx` | Per-track download / evict UI |
-| `analysis/` + `workers/trackAnalysisWorker.ts` | Background track analysis (#295): tags, artwork, exact length, EBU R128 integrated loudness / LRA / true peak, scrubber waveform; catalog tables `analysis` / `analysisData`, merged into rows by `catalog/trackAnalysis.ts` |
+| `analysis/` + `workers/trackAnalysisWorker.ts` | Background track analysis (#295): tags, artwork, exact length, EBU R128 integrated loudness / LRA / true peak, scrubber waveform, tempo / beat grid / key ([TEMPO_AND_KEY.md](./TEMPO_AND_KEY.md)); catalog tables `analysis` / `analysisData`, merged into rows by `catalog/trackAnalysis.ts` |
 
 Production API: **`https://storage.noahcohn.com`** (`REACT_APP_API_URL`).
 
@@ -282,7 +282,7 @@ Key endpoints: `GET /api/songs`, `POST /api/songs/{id}/play`, `POST /api/share`,
 
 | Artifact | Build command | Committed in `public/` |
 |----------|---------------|------------------------|
-| DSP chain + engine mixer + converters + FFT + loudness | `npm run build:wasm` (= `build:wasm:dsp`, `scripts/build-dsp-wasm.sh`) | `dsp-chain.js`, `dsp-chain.wasm`, `dsp-source.sha256` |
+| DSP chain + engine mixer + converters + FFT + loudness + tempo and key | `npm run build:wasm` (= `build:wasm:dsp`, `scripts/build-dsp-wasm.sh`) | `dsp-chain.js`, `dsp-chain.wasm`, `dsp-source.sha256` |
 | projectM | `npm run build:projectm` | `projectm/projectm-host.*` (optional; WebGL2 host, no SDL; presets fetched at runtime via `projectm/presets.json`) |
 
 CI runs `npm run verify:wasm` against `public/dsp-source.sha256` and `public/projectm/projectm-source.sha256`. Production webpack uses `--env skipWasm=true` and copies prebuilt binaries.

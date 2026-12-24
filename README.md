@@ -5,12 +5,12 @@ A high-quality React application for playing FLAC and WAV audio files with WebGP
 ## Features
 
 - **Two audio outputs, one contract**: the Engine (default) and Native streaming (`<audio>`) — see [docs/AUDIO_BACKENDS.md](docs/AUDIO_BACKENDS.md)
-- **Engine**: a worker streams and decodes FLAC (WASM) into a ring that a two-deck C++/WASM mixer plays in an AudioWorklet; sample-exact **gapless** across sample-rate and channel changes, equal-power **crossfade**, windowed-sinc varispeed; other formats go through `decodeAudioData` into the same ring
+- **Engine**: a worker streams and decodes FLAC (WASM) into a ring that a two-deck C++/WASM mixer plays in an AudioWorklet; sample-exact **gapless** across sample-rate and channel changes, equal-power **crossfade**, **beat-synced** transitions, windowed-sinc varispeed; other formats go through `decodeAudioData` into the same ring
 - **Instant start**: remote files play while they download (HTTP range requests, no full download); a busy page cannot starve playback
 - **5-band EQ** (60 / 250 / 1k / 4k / 12k Hz) and playback-rate control (`EQPanel`; speed is disabled on backends that cannot honor it)
 - **DSP rack** (Settings): parametric EQ with AutoEQ import, bs2b crossfeed, impulse-response convolution and loudness-matched A/B, ahead of a true-peak limiter; presets are remembered per output device
 - **ReplayGain** loudness normalization (track or album gain, with peak protection)
-- **Track analysis**: a background worker fills in tags, artwork, EBU R128 loudness and scrubber waveforms (`?analysis=off` disables it)
+- **Track analysis**: a background worker fills in tags, artwork, EBU R128 loudness, scrubber waveforms, tempo and key (`?analysis=off` disables it); BPM / key columns and filters, harmonic "next track" suggestions and tap tempo ([docs](docs/TEMPO_AND_KEY.md))
 - **Local folders**: play FLAC and other files from your own disk without uploading them
 - **Listening rooms**: host-controlled synced playback — see [docs/LISTENING_ROOMS.md](docs/LISTENING_ROOMS.md)
 - **Embeddable mini player** for other sites — see [docs/EMBED.md](docs/EMBED.md)
@@ -90,7 +90,7 @@ source ./emsdk_env.sh
 # Build WASM artifacts into public/
 cd ..   # back to repo root
 npm run build:wasm              # = build:wasm:dsp
-npm run build:wasm:dsp          # src/engine/*.h → public/dsp-chain.* (speaker DSP, engine mixer, sinc converter, FFT, loudness)
+npm run build:wasm:dsp          # src/engine/*.h → public/dsp-chain.* (speaker DSP, engine mixer, sinc converter, FFT, loudness, tempo and key)
 npm run build:projectm          # optional projectM host (slow: builds libprojectM)
 
 npm start

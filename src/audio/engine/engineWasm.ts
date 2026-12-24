@@ -19,6 +19,10 @@ export interface EngineWasmExports {
   mixer_start(deck: number): void;
   mixer_stop(): void;
   mixer_queue(deck: number, fadeFrames: number): void;
+  mixer_queue_beats(
+    deck: number, fallbackFade: number, startAt: number, barFrames: number, lastStartAt: number,
+    fadeFrames: number, glideFrames: number, rate: number,
+  ): void;
   mixer_unqueue(): void;
   mixer_set_rate(rate: number): void;
   mixer_render(frames: number): number;
@@ -48,6 +52,7 @@ export const MIX_EV_RELEASED = 3;
 export const MIX_EV_ENDED = 4;
 export const MIX_EV_STARTED = 5;
 export const MIX_EV_UNDERRUN = 6;
+export const MIX_EV_BEAT_FADE = 7;
 
 /** Instantiate synchronously (worklet / worker): a compiled Module, or bytes compiled here. */
 export function instantiateEngineWasm(wasm: WebAssembly.Module | ArrayBuffer): EngineWasmExports {
@@ -55,7 +60,7 @@ export function instantiateEngineWasm(wasm: WebAssembly.Module | ArrayBuffer): E
   const instance = new WebAssembly.Instance(module, {});
   const exports = instance.exports as unknown as EngineWasmExports;
   exports._initialize?.();
-  if (typeof exports.mixer_render !== 'function' || typeof exports.converter_pull !== 'function') {
+  if (typeof exports.mixer_queue_beats !== 'function' || typeof exports.converter_pull !== 'function') {
     throw new Error('dsp-chain.wasm has no engine exports (rebuild with npm run build:wasm:dsp)');
   }
   return exports;

@@ -1,4 +1,6 @@
 import React, { Suspense, lazy, useId } from 'react';
+import { CAMELOT_KEYS } from '../../analysis/musical';
+import type { MixFilter } from '../../catalog/libraryQuery';
 import type { SortBy, TagInfo } from '../../types/library';
 import { FileDropZone } from '../FileDropZone';
 import type { StorageSourceFilter } from '../../hooks/useLibraryState';
@@ -20,6 +22,8 @@ export interface PlayerFallbackSidebarProps {
   setMinRating: (r: number) => void;
   untaggedOnly: boolean;
   setUntaggedOnly: (v: boolean) => void;
+  mixFilter: MixFilter;
+  setMixFilter: (patch: Partial<MixFilter>) => void;
   sortBy: SortBy;
   setSortBy: (s: SortBy) => void;
   storageSourceFilter: StorageSourceFilter;
@@ -34,9 +38,16 @@ export interface PlayerFallbackSidebarProps {
   setSelectedTags: React.Dispatch<React.SetStateAction<string[]>>;
 }
 
+/** 0 is "any" and shows as an empty field. */
+const BpmInput: React.FC<{ label: string; placeholder: string; value: number; onChange: (bpm: number) => void }> = ({ label, placeholder, value, onChange }) => (
+  <input type="number" inputMode="numeric" min={0} max={300} step={1} aria-label={label} placeholder={placeholder}
+    value={value || ''} onChange={(e) => onChange(Math.max(0, Number(e.target.value) || 0))}
+    className="w-full min-w-0 px-3 py-2 bg-white/10 border border-white/20 rounded-lg text-sm" />
+);
+
 export const PlayerFallbackSidebar: React.FC<PlayerFallbackSidebarProps> = ({
   activeTab, setActiveTab, libraryCount, playlistCount,
-  minRating, setMinRating, untaggedOnly, setUntaggedOnly,
+  minRating, setMinRating, untaggedOnly, setUntaggedOnly, mixFilter, setMixFilter,
   sortBy, setSortBy, storageSourceFilter, setStorageSourceFilter, fastMirrorCount, localCount,
   generationModelFilter, setGenerationModelFilter, generationModels,
   allTags, selectedTags, setSelectedTags,
@@ -77,6 +88,29 @@ export const PlayerFallbackSidebar: React.FC<PlayerFallbackSidebarProps> = ({
           <input type="checkbox" checked={untaggedOnly} onChange={(e) => setUntaggedOnly(e.target.checked)} className="rounded border-white/20 bg-white/10" />
           Untagged only
         </label>
+        <div role="group" aria-labelledby={`${id}-bpm`}>
+          <span id={`${id}-bpm`} className="text-xs text-gray-400 uppercase">BPM</span>
+          <div className="flex items-center gap-2 mt-1">
+            <BpmInput label="Slowest BPM" placeholder="from" value={mixFilter.bpmMin} onChange={(bpmMin) => setMixFilter({ bpmMin })} />
+            <span className="text-gray-400" aria-hidden="true">–</span>
+            <BpmInput label="Fastest BPM" placeholder="to" value={mixFilter.bpmMax} onChange={(bpmMax) => setMixFilter({ bpmMax })} />
+          </div>
+        </div>
+        <div>
+          <label htmlFor={`${id}-key`} className="text-xs text-gray-400 uppercase">Key</label>
+          <select id={`${id}-key`} value={mixFilter.camelot} onChange={(e) => setMixFilter({ camelot: e.target.value })}
+            className="w-full mt-1 px-3 py-2 bg-white/10 border border-white/20 rounded-lg text-sm">
+            <option value="">Any key</option>
+            {CAMELOT_KEYS.map(({ camelot, key }) => <option key={camelot} value={camelot}>{camelot} · {key}</option>)}
+          </select>
+          {mixFilter.camelot && (
+            <label className="flex items-center gap-2 mt-2 text-sm text-gray-400 cursor-pointer">
+              <input type="checkbox" checked={mixFilter.compatibleKeys} onChange={(e) => setMixFilter({ compatibleKeys: e.target.checked })}
+                className="rounded border-white/20 bg-white/10" />
+              And keys that mix with it
+            </label>
+          )}
+        </div>
         <div>
           <label htmlFor={`${id}-sort`} className="text-xs text-gray-400 uppercase">Sort By</label>
           <select id={`${id}-sort`} value={sortBy} onChange={(e) => setSortBy(e.target.value as SortBy)}
@@ -86,6 +120,8 @@ export const PlayerFallbackSidebar: React.FC<PlayerFallbackSidebarProps> = ({
             <option value="name">Name</option>
             <option value="play_count">Play Count</option>
             <option value="last_played">Last Played</option>
+            <option value="bpm">BPM</option>
+            <option value="key">Key</option>
             <option value="random">Random</option>
           </select>
         </div>

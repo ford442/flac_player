@@ -46,6 +46,9 @@ export const CatalogSongSchema = v.looseObject({
   replaygain_album_db: maybe(v.number()),
   replaygain_track_peak: maybe(v.number()),
   replaygain_album_peak: maybe(v.number()),
+  bpm: maybe(v.number()),
+  key: maybe(v.string()),
+  camelot: maybe(v.string()),
 });
 export type CatalogSong = v.InferOutput<typeof CatalogSongSchema>;
 

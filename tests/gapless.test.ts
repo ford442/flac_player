@@ -14,5 +14,10 @@ describe('gapless settings', () => {
     expect(isGaplessActive({ mode: 'off', crossfadeMs: 3000 })).toBe(false);
     expect(isGaplessActive({ mode: 'gapless', crossfadeMs: 3000 })).toBe(true);
     expect(isGaplessActive({ mode: 'crossfade', crossfadeMs: 3000 })).toBe(true);
+    expect(isGaplessActive({ mode: 'beat-sync', crossfadeMs: 3000 })).toBe(true);
+  });
+
+  it('beat sync falls back to the crossfade length', () => {
+    expect(overlapSeconds({ mode: 'beat-sync', crossfadeMs: 2500 })).toBe(2.5);
   });
 });

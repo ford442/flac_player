@@ -83,3 +83,30 @@ test('reads tags for the library and measures played tracks in the background', 
   await page.getByRole('button', { name: '⚙️ Settings' }).click();
   await expect(page.getByText('2 of 2 tracks read · 1 measured')).toBeVisible({ timeout: 10_000 });
 });
+
+test('beat sync has the next track measured before it plays', async ({ page, context }) => {
+  test.setTimeout(60_000);
+  await mockLibraryApi(page, [
+    { id: 'now', name: 'Now', title: 'Now', url: '/fixtures/seek-index-40s.flac' },
+    { id: 'next', name: 'Next', title: 'Next', url: '/fixtures/tone-5s.flac' },
+    { id: 'other', name: 'Other', title: 'Other', url: '/fixtures/test.flac' },
+  ]);
+  await context.route('**/fixtures/*.flac*', async (route) => {
+    const name = new URL(route.request().url()).pathname.split('/').pop()!;
+    await serve(route, await readFile(`tests/fixtures/${name}`));
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem('flac_player_gapless_mode', 'beat-sync');
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Open Advanced Library' }).click();
+  await page.getByRole('button', { name: '📚 Library' }).click();
+  await page.getByRole('button', { name: '☰ List' }).click();
+  const row = (name: string) => page.getByRole('table', { name: 'Library' }).getByRole('row', { name: new RegExp(`^${name} by`) });
+  await expect(row('Now')).toBeVisible({ timeout: 15_000 });
+  await row('Now').dblclick();
+  await row('Next').getByRole('button', { name: 'Play Next' }).click();
+  // Nobody played it and it is not downloaded: without beat sync only its tags would be read.
+  await expect.poll(async () => (await analysisRows(page)).next?.level, { timeout: 30_000 }).toBe('full');
+  await expect.poll(async () => (await analysisRows(page)).other?.level, { timeout: 15_000 }).toBe('tags');
+});

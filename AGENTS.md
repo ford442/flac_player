@@ -8,7 +8,7 @@ FLAC Player is a high-fidelity audio player web application with a **React/TypeS
 
 **Key Capabilities:**
 - Play FLAC/WAV audio from URLs (HTTP/HTTPS, Google Cloud Storage)
-- Two audio outputs behind one contract: **Engine** (default; sample-exact gapless, equal-power crossfade, sinc varispeed) and **Native streaming** (`<audio>`; listening rooms)
+- Two audio outputs behind one contract: **Engine** (default; sample-exact gapless, equal-power crossfade, beat sync, sinc varispeed) and **Native streaming** (`<audio>`; listening rooms)
 - Real-time audio visualization using WebGPU shaders (flat waveform + 3D cube + hardware GUI modes)
 - Music library management with ratings, tags, search, and filtering
 - Smart Mix: auto-generate queues based on shared tags
@@ -73,7 +73,7 @@ flac_player/
 │   │   ├── useKnob.ts              # Rotary knob: pointer drag + ARIA slider keys
 │   │   └── useShaderUniforms.ts    # Shader uniform state management
 │   ├── engine/                 # Header-only C++ compiled once into public/dsp-chain.wasm
-│   │   ├── engine_mixer.h      # two-deck mixer: gapless / equal-power crossfade, channel map, sinc varispeed
+│   │   ├── engine_mixer.h      # two-deck mixer: gapless / equal-power crossfade / beat sync, channel map, sinc varispeed
 │   │   ├── dsp_sinc.h          # Kaiser windowed-sinc converter (worker resampling, mixer varispeed)
 │   │   ├── dsp_chain.h         # ReplayGain → pitch hold → EQ → rack → limiter → volume — the speaker DSP worklet
 │   │   ├── dsp_graph.h         # the DSP rack: ordered, bypassable modules, A/B trim (dsp_peq.h, dsp_crossfeed.h, dsp_convolver.h)
@@ -83,6 +83,7 @@ flac_player/
 │   │   ├── dsp_stretch.h       # pitch hold (Signalsmith Stretch, pinned in scripts/dsp-third-party.sh)
 │   │   ├── dsp_limiter.h       # true-peak look-ahead limiter (4× oversampled, channel-linked per frame)
 │   │   ├── dsp_fft.h           # fft_spectrum CPU golden (f32 Stockham, wasm SIMD)
+│   │   ├── dsp_features.h      # tempo, beat grid, key for the track analysis: dsp_onset.h, dsp_tempo.h, dsp_key.h (offline)
 │   │   └── dsp_loudness.h      # EBU R128 meter
 │   ├── dsp/
 │   │   └── dsp_wasm_entry.cpp  # C exports over src/engine/*.h -> public/dsp-chain.wasm (scripts/build-dsp-wasm.sh)
@@ -152,7 +153,7 @@ npm start                       # opens a browser tab; use `npm run start:ci` fo
 # Build WASM modules (requires the emsdk pinned in scripts/emsdk-version;
 # install that exact version, never `latest`: build scripts refuse other emcc)
 npm run build:wasm              # = build:wasm:dsp (the only engine/DSP module)
-npm run build:wasm:dsp          # src/engine/*.h -> public/dsp-chain.{js,wasm} (speaker chain, mixer, converters, FFT, loudness)
+npm run build:wasm:dsp          # src/engine/*.h -> public/dsp-chain.{js,wasm} (speaker chain, mixer, converters, FFT, loudness, tempo and key)
 npm run build:projectm          # optional projectM Milkdrop host
 npm run verify:wasm             # CI: DSP chain + projectM source hashes (incl. emsdk pin)
 
@@ -256,7 +257,7 @@ render quantum: the rings are JS `SharedArrayBuffer`s (or transferred chunks).
 `analysis/analysisScheduler.ts` (main thread, loaded as the `track-analysis` chunk 5 s after the player mounts)
 plans jobs from the catalog and feeds `workers/trackAnalysisWorker.ts` one at a time: a tags pass (ranged head
 reads through `probeMedia`) for every library row, a full pass (one decode: duration, BS.1770-4 integrated
-loudness, LRA, true peak via `dsp-chain.wasm` `program_*`, scrubber waveform) for folder, cached and played
+loudness, LRA, true peak via `dsp-chain.wasm` `program_*`, scrubber waveform, tempo / beat grid / key via `features_*`) for folder, cached and played
 tracks, and for everything after "Analyze whole library" in Settings. Results live in the catalog's
 `analysis` / `analysisData` tables and are merged into rows by `catalog/trackAnalysis.ts` (host fields win;
 ReplayGain 2.0 gains are derived only when neither the host nor the file has ReplayGain). The worker holds while
@@ -351,7 +352,7 @@ Engine: worker streaming GET / Blob reads → FLAC decode → sinc → deck ring
 
 ```bash
 npm run test:decoder   # libflac decode unit test
-npm run test:streaming # Vitest browser suite: engine gapless / crossfade / blocked main thread / 96k / 5.1 / 7.1
+npm run test:streaming # Vitest browser suite: engine gapless / crossfade / beat sync / blocked main thread / 96k / 5.1 / 7.1
 npm run test:native    # host C++ tests: limiter, mixer, sinc converter
 npm run test:e2e       # Playwright smoke tests
 npm run test:visualizer # renderer selection + WAVEFORM_LAYOUT parity + debug modes

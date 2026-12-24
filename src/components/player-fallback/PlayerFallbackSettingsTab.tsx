@@ -28,6 +28,8 @@ export interface PlayerFallbackSettingsTabProps {
   setGaplessMode: (mode: GaplessMode) => void;
   crossfadeMs: number;
   setCrossfadeMs: (ms: number) => void;
+  beatSyncBars: number;
+  setBeatSyncBars: (bars: number) => void;
   replayGainMode: ReplayGainMode;
   setReplayGainMode: (mode: ReplayGainMode) => void;
   replayGainLimiter: boolean;
@@ -44,7 +46,7 @@ export interface PlayerFallbackSettingsTabProps {
 
 export const PlayerFallbackSettingsTab: React.FC<PlayerFallbackSettingsTabProps> = ({
   eqGains, setEQBandGain, resetEQ, playbackRate, setPlaybackRate, preservePitch, setPreservePitch,
-  gaplessMode, setGaplessMode, crossfadeMs, setCrossfadeMs,
+  gaplessMode, setGaplessMode, crossfadeMs, setCrossfadeMs, beatSyncBars, setBeatSyncBars,
   replayGainMode, setReplayGainMode, replayGainLimiter, setReplayGainLimiter,
   replayGainPreampDb, setReplayGainPreampDb, replayGainUntaggedPreampDb, setReplayGainUntaggedPreampDb,
   latencyMode, setLatencyMode, audioOutput,
@@ -72,6 +74,7 @@ export const PlayerFallbackSettingsTab: React.FC<PlayerFallbackSettingsTabProps>
             preservePitch={preservePitch} onPreservePitchChange={setPreservePitch}
             gaplessMode={gaplessMode} onGaplessModeChange={setGaplessMode}
             crossfadeMs={crossfadeMs} onCrossfadeMsChange={setCrossfadeMs}
+            beatSyncBars={beatSyncBars} onBeatSyncBarsChange={setBeatSyncBars}
             replayGainMode={replayGainMode} onReplayGainModeChange={setReplayGainMode}
             replayGainLimiter={replayGainLimiter} onReplayGainLimiterChange={setReplayGainLimiter}
             replayGainPreampDb={replayGainPreampDb} onReplayGainPreampChange={setReplayGainPreampDb}
@@ -125,7 +128,7 @@ export const PlayerFallbackSettingsTab: React.FC<PlayerFallbackSettingsTabProps>
           <span className="text-xs font-semibold uppercase tracking-wider text-gray-400">Track analysis</span>
           <p className="text-xs text-gray-400">
             In the background, the player reads each track&apos;s tags and cover art and measures
-            its length, loudness (EBU R128) and waveform. Tracks without ReplayGain tags get
+            its length, loudness (EBU R128), waveform, tempo, beat grid and key. Tracks without ReplayGain tags get
             ReplayGain 2.0 gains from the measurement. Playback always comes first.
           </p>
           <TrackAnalysisPanel />

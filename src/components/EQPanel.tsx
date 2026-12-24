@@ -1,7 +1,7 @@
 import React from 'react';
 import { DEFAULT_EQ_BANDS } from '../audio/EQChain';
 import type { GaplessMode } from '../types/gapless';
-import { MAX_CROSSFADE_MS, MIN_CROSSFADE_MS } from '../types/gapless';
+import { BEAT_SYNC_BARS, DEFAULT_BEAT_SYNC_BARS, MAX_CROSSFADE_MS, MIN_CROSSFADE_MS } from '../types/gapless';
 import { PREAMP_DB_MAX, PREAMP_DB_MIN, type ReplayGainMode } from '../utils/replayGain';
 import type { LatencyMode, RenderSizeMode } from '../audio/sampleRatePolicy';
 import type { AudioOutputInfo } from '../audio/AudioContextManager';
@@ -86,6 +86,9 @@ interface EQPanelProps {
   onGaplessModeChange: (mode: GaplessMode) => void;
   crossfadeMs: number;
   onCrossfadeMsChange: (ms: number) => void;
+  /** Bars a beat-synced fade lasts. Omitted → no picker. */
+  beatSyncBars?: number;
+  onBeatSyncBarsChange?: (bars: number) => void;
   replayGainMode: ReplayGainMode;
   onReplayGainModeChange: (mode: ReplayGainMode) => void;
   replayGainLimiter: boolean;
@@ -108,7 +111,8 @@ const SPEED_PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
 const GAPLESS_OPTIONS: { mode: GaplessMode; label: string; hint: string }[] = [
   { mode: 'gapless', label: 'Gapless', hint: 'Sample-accurate handoff between tracks' },
-  { mode: 'crossfade', label: 'Crossfade', hint: 'Overlap and fade between tracks' },
+  { mode: 'crossfade', label: 'Crossfade', hint: 'Equal-power overlap between tracks' },
+  { mode: 'beat-sync', label: 'Beat sync', hint: 'Match the next track’s tempo and mix it in bar on bar' },
   { mode: 'off', label: 'Off', hint: 'Stop at track end, then load next' },
 ];
 
@@ -148,6 +152,8 @@ export const EQPanel: React.FC<EQPanelProps> = ({
   onGaplessModeChange,
   crossfadeMs,
   onCrossfadeMsChange,
+  beatSyncBars = DEFAULT_BEAT_SYNC_BARS,
+  onBeatSyncBarsChange,
   replayGainMode,
   onReplayGainModeChange,
   replayGainLimiter,
@@ -551,8 +557,10 @@ export const EQPanel: React.FC<EQPanelProps> = ({
               onClick={() => onGaplessModeChange(mode)}
               disabled={
                 (mode === 'gapless' && !capabilities.gapless) ||
-                (mode === 'crossfade' && !capabilities.crossfade)
+                (mode === 'crossfade' && !capabilities.crossfade) ||
+                (mode === 'beat-sync' && !capabilities.beatSync)
               }
+              aria-pressed={gaplessMode === mode}
               className={`disabled:opacity-40 disabled:cursor-not-allowed px-2 py-1 rounded text-xs transition-colors ${
                 gaplessMode === mode
                   ? 'bg-purple-600 text-white'
@@ -564,10 +572,31 @@ export const EQPanel: React.FC<EQPanelProps> = ({
             </button>
           ))}
         </div>
-        {gaplessMode === 'crossfade' && (
+        {gaplessMode === 'beat-sync' && onBeatSyncBarsChange && (
+          <div className="mt-3 flex items-center gap-2" role="group" aria-label="Beat-synced fade length">
+            <span className="text-xs text-gray-400">Mix over</span>
+            {BEAT_SYNC_BARS.map((bars) => (
+              <button
+                key={bars}
+                onClick={() => onBeatSyncBarsChange(bars)}
+                aria-pressed={beatSyncBars === bars}
+                className={`px-2 py-1 rounded text-xs transition-colors ${
+                  beatSyncBars === bars
+                    ? 'bg-purple-600 text-white'
+                    : 'bg-white/10 text-gray-400 hover:bg-white/20 hover:text-white'
+                }`}
+              >
+                {bars} bars
+              </button>
+            ))}
+          </div>
+        )}
+        {(gaplessMode === 'crossfade' || gaplessMode === 'beat-sync') && (
           <div className="mt-3">
             <div className="flex items-center justify-between mb-1">
-              <span className="text-xs text-gray-400">Fade duration</span>
+              <span className="text-xs text-gray-400">
+                {gaplessMode === 'beat-sync' ? 'Fade duration without a beat match' : 'Fade duration'}
+              </span>
               <span className="text-xs font-mono text-purple-300">{(crossfadeMs / 1000).toFixed(1)}s</span>
             </div>
             <input
@@ -588,6 +617,10 @@ export const EQPanel: React.FC<EQPanelProps> = ({
             ? 'Pre-buffers the next track: sample-exact on the Engine, within ~50 ms on Native streaming.'
             : gaplessMode === 'crossfade'
               ? 'Equal-power crossfade into the next track on both outputs.'
+              : gaplessMode === 'beat-sync'
+                ? capabilities.beatSync
+                  ? 'Brings the next track to this one’s tempo (up to 8 %, its pitch moves with it), bar on bar, then lets it return to its own. Needs a steady beat in both tracks; otherwise it crossfades. The next track is downloaded ahead once to measure it.'
+                  : 'Native streaming cannot match beats; it crossfades instead. Switch to the Engine output for beat sync.'
               : 'Tracks stop at the end before the next loads.'}
         </p>
       </div>

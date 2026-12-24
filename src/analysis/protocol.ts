@@ -3,14 +3,22 @@
 import type { TrackSource } from '../types/track';
 import type { ReplayGainTags } from '../utils/replayGain';
 import type { LoudnessHistogram, LoudnessSummary } from './loudness';
+import type { MusicalFeatures } from './musical';
 
 /**
  * Bump when the analysis changes what it would store (a new field, a fix to a
  * measurement): every row of an older version is analysed again.
  */
-export const ANALYZER_VERSION = 1;
+export const ANALYZER_VERSION = 2;
 
-/** `tags`: ranged tag reads only. `full`: the whole file decoded (loudness, waveform, exact length). */
+/**
+ * The oldest version whose results still hold as far as they go. Version 2 added tempo,
+ * beat grid and key to the full pass and changed nothing else, so a version 1 row keeps
+ * its tags pass, and its loudness and waveform stay in use until a new full pass.
+ */
+export const ANALYZER_USABLE_VERSION = 1;
+
+/** `tags`: ranged tag reads only. `full`: the whole file decoded (loudness, waveform, tempo, key, exact length). */
 export type AnalysisLevel = 'tags' | 'full';
 
 export type AnalysisSource =
@@ -73,6 +81,10 @@ export interface AnalysisOutput {
   histogram?: LoudnessHistogram;
   /** Full pass only: min/max pairs as signed bytes (waveform.ts). */
   waveform?: Int8Array;
+  /** Full pass only: tempo, beat grid and key. */
+  musical?: MusicalFeatures;
+  /** Full pass only: tracked beats, seconds. */
+  beats?: Float32Array;
 }
 
 export type MainToWorker =

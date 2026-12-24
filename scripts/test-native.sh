@@ -18,4 +18,4 @@ THIRD_PARTY_DIRS="$(IFS=';'; echo "${DSP_THIRD_PARTY_DIRS[*]}")"
 
 cmake -S "$PROJECT_ROOT/tests/native" -B "$BUILD_DIR" -DDSP_THIRD_PARTY_DIRS="$THIRD_PARTY_DIRS" >/dev/null
 cmake --build "$BUILD_DIR" --parallel
-ctest --test-dir "$BUILD_DIR" --output-on-failure
+ctest --test-dir "$BUILD_DIR" --output-on-failure --parallel "$(getconf _NPROCESSORS_ONLN)"

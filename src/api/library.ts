@@ -9,14 +9,14 @@ import { QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLiveQuery } from 'dexie-react-hooks';
 import type { LibraryStats, PlaylistTrack, TagInfo } from '../types/library';
 import { getCatalogDb, type CatalogTrack } from '../catalog/db';
-import { mergeAnalysis } from '../catalog/trackAnalysis';
+import { readMergedRows } from '../catalog/trackAnalysis';
 import { syncRemoteLibrary, toCatalogTrack } from '../catalog/remoteSync';
 import {
   computeStats, computeTags, EMPTY_STATS, filterTracks, fromCatalogTrack, sortTracks, type LibraryFilters,
 } from '../catalog/libraryQuery';
 import { fetchSongPage } from './songApi';
 
-export { DEFAULT_LIBRARY_FILTERS, EMPTY_STATS, type LibraryFilters } from '../catalog/libraryQuery';
+export { DEFAULT_LIBRARY_FILTERS, DEFAULT_MIX_FILTER, EMPTY_STATS, type LibraryFilters, type MixFilter } from '../catalog/libraryQuery';
 
 export const libraryKeys = {
   all: ['library'] as const,
@@ -44,15 +44,13 @@ type LiveRows = { rows: CatalogTrack[] } | { failed: true };
 
 /**
  * Every catalog row with its track analysis merged in (durations, tags, derived
- * ReplayGain), live; `failed` when IndexedDB is unusable (private mode, blocked storage).
+ * ReplayGain, tempo, key), live; `failed` when IndexedDB is unusable (private mode, blocked storage).
  */
 function useCatalogRows(enabled: boolean): LiveRows | undefined {
   return useLiveQuery<LiveRows>(async () => {
     if (!enabled) return { rows: [] };
     try {
-      const db = getCatalogDb();
-      const [rows, analyses] = await Promise.all([db.tracks.toArray(), db.analysis.toArray()]);
-      return { rows: mergeAnalysis(rows, analyses) };
+      return { rows: await readMergedRows(getCatalogDb()) };
     } catch {
       return { failed: true };
     }

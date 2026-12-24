@@ -12,7 +12,7 @@ import { WavStreamDecoder } from '../src/analysis/wavStream';
 
 const wasm = fs.readFileSync(path.join(process.cwd(), 'public/dsp-chain.wasm'));
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.join(process.cwd(), 'tests/fixtures', name)));
-const newMeter = () => new ProgramMeter(instantiateProgramWasm(wasm));
+const newMeter = (musical = false) => new ProgramMeter(instantiateProgramWasm(wasm), musical);
 
 async function* chunks(bytes: Uint8Array, size: number): AsyncGenerator<Uint8Array> {
   for (let pos = 0; pos < bytes.length; pos += size) yield bytes.subarray(pos, Math.min(bytes.length, pos + size));
@@ -188,6 +188,47 @@ describe('decodeAndMeasure', () => {
     // A sine at -12 dBFS peak reads -12 LUFS (+-0.1) on BS.1770's 1 kHz calibration.
     expect(wav.loudness.integratedLufs!).toBeCloseTo(-12, 0);
     expect(Math.abs(wav.loudness.integratedLufs! + 12)).toBeLessThan(0.1);
+  });
+
+  it('finds tempo, beats and key on request', async () => {
+    const rate = 22050;
+    const bpm = 126;
+    const out = new Float32Array(rate * 40);
+    const chords = [[57, 60, 64], [50, 53, 57], [52, 56, 59], [57, 60, 64]]; // Am Dm E Am
+    for (let i = 0; i < out.length; i++) {
+      const t = i / rate - 0.35;
+      const beat = t * bpm / 60;
+      const since = (beat - Math.floor(beat)) * 60 / bpm;
+      if (beat >= 0) out[i] = (Math.floor(beat) % 4 === 0 ? 0.6 : 0.35) * Math.exp(-since * 60) * Math.sin(2 * Math.PI * 60 * since);
+      const chord = chords[Math.floor(Math.max(0, beat) / 4) % 4]!;
+      for (const midi of chord) out[i]! += 0.05 * Math.sin(2 * Math.PI * 440 * 2 ** ((midi - 69) / 12) * t);
+    }
+    const file = wavFile([out, out], rate);
+    const { musical, beats } = await decodeAndMeasure(chunks(file, 50_000), { meter: newMeter(true) });
+    expect(Math.abs(musical!.bpm! - bpm)).toBeLessThan(0.05);
+    expect(musical).toMatchObject({ key: 'Am', camelot: '8A' });
+    const { period, firstBeat, firstDownbeat, lastBeat, confidence, drift } = musical!.beatGrid!;
+    expect(drift).toBe(false);
+    expect(confidence).toBeGreaterThan(0.4);
+    const offBeat = (firstBeat - 0.35) / period;
+    expect(Math.abs(offBeat - Math.round(offBeat)) * period).toBeLessThan(0.015);
+    expect(firstDownbeat).toBeGreaterThanOrEqual(firstBeat - 1e-6);
+    expect(lastBeat).toBeGreaterThan(38);
+    expect(beats!.length).toBeGreaterThan(75);
+
+    // Only the analysis worker asks for them (they need memory the rack's meter uses otherwise).
+    const plain = await decodeAndMeasure(chunks(file, 50_000), { meter: newMeter() });
+    expect(plain.musical).toBeUndefined();
+    expect(plain.loudness).toEqual((await decodeAndMeasure(chunks(file, 50_000), { meter: newMeter(true) })).loudness);
+  });
+
+  it('finds no tempo or key in silence, and starts afresh with every file', async () => {
+    const meter = newMeter(true);
+    const loud = await decodeAndMeasure(chunks(wavFile(sine(22050, 12, -12), 22050), 50_000), { meter });
+    expect(loud.musical).toBeDefined();
+    const silent = await decodeAndMeasure(chunks(wavFile([new Float32Array(22050 * 12)], 22050), 50_000), { meter });
+    expect(silent.musical).toEqual({});
+    expect(silent.beats).toBeUndefined();
   });
 
   it('refuses formats it cannot decode', async () => {

@@ -1,4 +1,4 @@
-import type { AudioPlaybackState } from '../../types/audio';
+import type { AudioPlaybackState, TransitionBeats } from '../../types/audio';
 import type { TrackTransitionEvent } from '../../types/gapless';
 
 /**
@@ -18,6 +18,11 @@ export abstract class BaseAudioBackend {
 
   setOnEndedCallback(callback?: (event?: TrackTransitionEvent) => void): void {
     this.onEndedCallback = callback;
+  }
+
+  /** Nothing to do for an output that cannot mix on the beat. */
+  setTransitionBeats(_key: string, _beats: TransitionBeats): void {
+    /* see EngineBackend */
   }
 
   protected notifyStateChange(override?: AudioPlaybackState): void {

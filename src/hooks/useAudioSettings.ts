@@ -8,8 +8,11 @@ import {
   DEFAULT_EQ_BANDS,
 } from '../audio/EQChain';
 import {
+  BEAT_SYNC_BARS,
+  DEFAULT_BEAT_SYNC_BARS,
   DEFAULT_CROSSFADE_MS,
   DEFAULT_GAPLESS_MODE,
+  GAPLESS_MODES,
   type GaplessMode,
   type GaplessSettings,
 } from '../types/gapless';
@@ -36,6 +39,7 @@ const PRESERVE_PITCH_KEY = 'flac_player_preserve_pitch';
 const CROSSFADE_KEY = 'flac_player_crossfade';
 const GAPLESS_MODE_KEY = 'flac_player_gapless_mode';
 const CROSSFADE_MS_KEY = 'flac_player_crossfade_ms';
+const BEAT_SYNC_BARS_KEY = 'flac_player_beat_sync_bars';
 const REPLAYGAIN_MODE_KEY = 'flac_player_replaygain_mode';
 const REPLAYGAIN_LIMITER_KEY = 'flac_player_replaygain_limiter';
 const REPLAYGAIN_PREAMP_KEY = 'flac_player_replaygain_preamp';
@@ -85,7 +89,8 @@ function loadStoredRate(): number {
 function loadStoredGaplessMode(): GaplessMode {
   try {
     const stored = localStorage.getItem(GAPLESS_MODE_KEY);
-    if (stored === 'off' || stored === 'gapless' || stored === 'crossfade') return stored;
+    const known = GAPLESS_MODES.find((mode) => mode === stored);
+    if (known) return known;
     const legacy = localStorage.getItem(CROSSFADE_KEY);
     if (legacy === 'true') return 'crossfade';
     if (legacy === 'false') return 'off';
@@ -100,6 +105,15 @@ function loadStoredCrossfadeMs(): number {
     return Math.max(0, Math.min(12000, raw));
   } catch {
     return DEFAULT_CROSSFADE_MS;
+  }
+}
+
+function loadStoredBeatSyncBars(): number {
+  try {
+    const raw = Number(localStorage.getItem(BEAT_SYNC_BARS_KEY));
+    return BEAT_SYNC_BARS.find((bars) => bars === raw) ?? DEFAULT_BEAT_SYNC_BARS;
+  } catch {
+    return DEFAULT_BEAT_SYNC_BARS;
   }
 }
 
@@ -185,6 +199,9 @@ export interface AudioSettingsHook {
   setGaplessMode: (mode: GaplessMode) => void;
   crossfadeMs: number;
   setCrossfadeMs: (ms: number) => void;
+  /** Length of a beat-synced fade, bars (BEAT_SYNC_BARS). */
+  beatSyncBars: number;
+  setBeatSyncBars: (bars: number) => void;
   gaplessSettings: GaplessSettings;
   replayGainMode: ReplayGainMode;
   setReplayGainMode: (mode: ReplayGainMode) => void;
@@ -216,6 +233,7 @@ export function useAudioSettings(): AudioSettingsHook {
   const [preservePitch, setPreservePitch] = useState<boolean>(loadStoredPreservePitch);
   const [gaplessMode, setGaplessModeState] = useState<GaplessMode>(loadStoredGaplessMode);
   const [crossfadeMs, setCrossfadeMsState] = useState<number>(loadStoredCrossfadeMs);
+  const [beatSyncBars, setBeatSyncBars] = useState<number>(loadStoredBeatSyncBars);
   const [replayGainMode, setReplayGainModeState] = useState<ReplayGainMode>(loadStoredReplayGainMode);
   const [replayGainLimiter, setReplayGainLimiterState] = useState<boolean>(loadStoredReplayGainLimiter);
   const [replayGainPreampDb, setPreampState] = useState<number>(() => loadStoredPreamp(REPLAYGAIN_PREAMP_KEY));
@@ -248,6 +266,10 @@ export function useAudioSettings(): AudioSettingsHook {
   useEffect(() => {
     try { localStorage.setItem(CROSSFADE_MS_KEY, String(crossfadeMs)); } catch { /* quota */ }
   }, [crossfadeMs]);
+
+  useEffect(() => {
+    try { localStorage.setItem(BEAT_SYNC_BARS_KEY, String(beatSyncBars)); } catch { /* quota */ }
+  }, [beatSyncBars]);
 
   useEffect(() => {
     try { localStorage.setItem(REPLAYGAIN_MODE_KEY, replayGainMode); } catch { /* quota */ }
@@ -342,7 +364,10 @@ export function useAudioSettings(): AudioSettingsHook {
   }, []);
 
   // Stable objects: the engine receives them in an effect keyed on identity.
-  const gaplessSettings = useMemo<GaplessSettings>(() => ({ mode: gaplessMode, crossfadeMs }), [gaplessMode, crossfadeMs]);
+  const gaplessSettings = useMemo<GaplessSettings>(
+    () => ({ mode: gaplessMode, crossfadeMs, beatSyncBars }),
+    [gaplessMode, crossfadeMs, beatSyncBars],
+  );
   const replayGainSettings = useMemo<ReplayGainSettings>(
     () => ({
       mode: replayGainMode,
@@ -367,6 +392,8 @@ export function useAudioSettings(): AudioSettingsHook {
     setGaplessMode,
     crossfadeMs,
     setCrossfadeMs,
+    beatSyncBars,
+    setBeatSyncBars,
     gaplessSettings,
     replayGainMode,
     setReplayGainMode,
